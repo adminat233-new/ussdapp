@@ -42,7 +42,9 @@ import com.ussdapp.relay.GeminiAssistant
 import com.ussdapp.relay.MobileAgent
 import com.ussdapp.relay.MobileIdentityStore
 import com.ussdapp.relay.MobileMessagingSession
+import com.ussdapp.relay.RelayCallEngine
 import com.ussdapp.relay.RelayClient
+import com.ussdapp.relay.RelayHub
 import com.ussdapp.relay.TrackerClient
 import com.ussdapp.relay.TrackerCredentialStore
 import com.ussdapp.relay.TrackerReply
@@ -53,7 +55,7 @@ import java.util.Locale
  * The voice assistant is local and user-triggered. No microphone or relay
  * connection is started until the user chooses the corresponding action.
  */
-class MainActivity : Activity(), TextToSpeech.OnInitListener {
+class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener {
     private val requestAudioPermission = 41
     private val requestSpeechInput = 42
     private val requestLocationPermission = 43
@@ -93,6 +95,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var locationTargetUrl = ""
     private var locationTargetDeviceId = ""
     private var messaging: MobileMessagingSession? = null
+    private var callDialogShowing = false
     private val mobileContacts = LinkedHashMap<String, String>()
     @Volatile private var relayConnectGeneration = 0
     private var speech: TextToSpeech? = null
@@ -103,6 +106,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onCreate(state)
         val preferences = getSharedPreferences("assistant", MODE_PRIVATE)
         identityStore = MobileIdentityStore(this)
+        RelayHub.addListener(this)
+        // A rotation recreates this activity but must not tear down the relay
+        // or an in-progress call, so re-adopt the shared session.
+        if (RelayHub.connected) messaging = RelayHub.messaging
         readMobileContacts(preferences)
         agent = MobileAgent(preferences.getString("wake_name", "Ussd") ?: "Ussd")
         ai = GeminiAssistant(this)
@@ -619,10 +626,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, dp(12), 0, 0)
         })
-        val dialPanel = addSectionCard(dialerContent, "Cellular and internet calling",
-            "Hand a carrier number to the system dialer, where you review it and press Call. This app does not place carrier calls itself.")
+        val dialPanel = addSectionCard(dialerContent, "Calling",
+            "Type a 700 app number to place an encrypted call over the relay, or type a carrier number and hand it to the system dialer.")
         val dialInput = EditText(this).apply {
-            hint = "Phone number, e.g. +234 801 234 5678"
+            hint = "700 123 4567 or +234 801 234 5678"
             inputType = android.text.InputType.TYPE_CLASS_PHONE
             isSingleLine = true
         }
@@ -634,10 +641,43 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(8), 0, dp(6))
         }
         dialPanel.addView(dialStatus)
-        dialPanel.addView(Button(this).apply {
-            text = "Open system dialer"
+        val dialRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        dialRow.addView(Button(this).apply {
+            text = "Call app number"
             isAllCaps = false
             primaryAction()
+            contentDescription = "Place an encrypted call to a 700 app number"
+            setOnClickListener {
+                val digits = MobileIdentityStore.digits(dialInput.text.toString())
+                if (digits.length !in 7..15) {
+                    dialStatus.text = "Enter the other person's 700 app number."
+                    return@setOnClickListener
+                }
+                if (digits == identityStore.number) {
+                    dialStatus.text = "That is this phone's own number."
+                    return@setOnClickListener
+                }
+                val engine = RelayHub.engine
+                if (engine == null || !RelayHub.connected) {
+                    dialStatus.text = "Connect to the relay first (SMS page). An app-number call needs it."
+                    return@setOnClickListener
+                }
+                if (engine.inCall) {
+                    dialStatus.text = "A call is already in progress."
+                    return@setOnClickListener
+                }
+                dialStatus.text = "Opening the encrypted call to #$digits..."
+                startActivity(Intent(this@MainActivity, CallActivity::class.java).apply {
+                    putExtra("relay_dial", digits)
+                })
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        dialRow.addView(Button(this).apply {
+            text = "System dialer"
+            isAllCaps = false
+            contentDescription = "Hand a carrier number to the phone dialer for review"
             setOnClickListener {
                 val number = dialInput.text.toString().trim()
                 if (!number.matches(Regex("^[+0-9()*#\\s-]{3,}$"))) {
@@ -651,10 +691,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     dialStatus.text = "No system dialer is available: ${error.message ?: "operation unavailable"}"
                 }
             }
-        })
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        dialPanel.addView(dialRow)
         dialPanel.addView(TextView(this).apply {
             text = "Your app number is " + MobileIdentityStore.format(identityStore.number) +
-                ". It works for secure chat and relay registration. Dialling a Windows 700 app number from this phone is not available yet."
+                ". The other side needs USSD Manager Pro running and connected to the same relay. Voice is relayed " +
+                "in 20 ms encrypted frames; video to app numbers is not on Android yet."
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, dp(12), 0, 0)
@@ -1641,9 +1683,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val generation = ++relayConnectGeneration
         messaging?.close()
         messaging = null
+        RelayHub.reset()
         appendRelayEvent("Connecting to $host:$port as #$number...")
         Thread({
             var pendingSession: MobileMessagingSession? = null
+            var pendingEngine: RelayCallEngine? = null
             try {
                 val identity = AndroidRelayIdentity(number)
                 val client = RelayClient(host, port, identity, android.os.Build.MODEL ?: "Android")
@@ -1652,15 +1696,38 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                         if (generation == relayConnectGeneration) appendRelayEvent(event)
                     }
                 }
+                val engine = RelayCallEngine(
+                    identity,
+                    client,
+                    android.os.Build.MODEL ?: "Android",
+                    onState = { RelayHub.state(it) },
+                    onIncoming = { from, video, verified -> RelayHub.incoming(from, video, verified) },
+                    onEnded = { reason -> RelayHub.ended(reason) }
+                )
+                session.calls = engine
                 pendingSession = session
+                pendingEngine = engine
                 session.connect(token)
                 runOnUiThread {
-                    if (generation == relayConnectGeneration) messaging = session else session.close()
+                    if (generation == relayConnectGeneration) {
+                        messaging = session
+                        RelayHub.messaging = session
+                        RelayHub.engine = engine
+                        RelayHub.identity = identity
+                        RelayHub.number = number
+                        RelayHub.connected = true
+                        appendRelayEvent("Ready to call: dial a 700 app number from the Dialer page.")
+                    } else {
+                        session.close()
+                        engine.shutdown()
+                    }
                 }
             } catch (error: Exception) {
                 pendingSession?.close()
+                pendingEngine?.shutdown()
                 runOnUiThread {
                     if (generation == relayConnectGeneration) {
+                        RelayHub.connected = false
                         appendRelayEvent("Secure relay connection failed: ${error.message ?: "unknown error"}")
                     }
                 }
@@ -1671,7 +1738,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun sendSecureMessage() {
         val to = recipientInput.text.toString().trim()
         val text = chatInput.text.toString()
-        val session = messaging
+        val session = messaging ?: RelayHub.messaging
         if (session == null) {
             appendRelayEvent("Connect to a relay before sending a message.")
             return
@@ -1822,15 +1889,61 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    // ---- relay call events (RelayHub.Listener) ----
+
+    override fun onCallState(state: String) {
+        appendRelayEvent(state)
+    }
+
+    override fun onCallEnded(reason: String) {
+        callDialogShowing = false
+        appendRelayEvent(reason)
+    }
+
+    override fun onIncoming(from: String, video: Boolean, verified: Boolean) {
+        if (isFinishing || callDialogShowing) return
+        callDialogShowing = true
+        val kind = if (video) "video call" else "voice call"
+        val trust = if (verified) {
+            "The invitation carries a valid identity signature for #$from."
+        } else {
+            "WARNING: this invitation is not signed by #$from's identity key."
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Incoming encrypted $kind")
+            .setMessage("#$from is calling.\n\n$trust\n\nAnswering opens the call screen; the microphone is used only for the call.")
+            .setPositiveButton("Answer") { _, _ ->
+                callDialogShowing = false
+                startActivity(Intent(this@MainActivity, CallActivity::class.java).apply {
+                    putExtra("relay_accept", true)
+                })
+            }
+            .setNegativeButton("Decline") { _, _ ->
+                callDialogShowing = false
+                RelayHub.engine?.reject()
+            }
+            .setOnCancelListener {
+                callDialogShowing = false
+                RelayHub.engine?.reject()
+            }
+            .create()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.show()
+    }
+
     override fun onDestroy() {
         relayConnectGeneration++
+        RelayHub.removeListener(this)
         val activeLocationListener = locationListener
         if (activeLocationListener != null) {
             val manager = getSystemService(LOCATION_SERVICE) as LocationManager
             finishOneTimeLocationRequest(manager, mainHandler, activeLocationListener)
         }
-        messaging?.close()
-        messaging = null
+        if (isFinishing) {
+            messaging?.close()
+            messaging = null
+            RelayHub.reset()
+        }
         speech?.stop()
         speech?.shutdown()
         speech = null

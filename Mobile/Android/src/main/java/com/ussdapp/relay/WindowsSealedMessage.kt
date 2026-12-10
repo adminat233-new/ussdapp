@@ -96,6 +96,20 @@ object WindowsSealedMessage {
         return Opened(body[0], body[1], body[3].substring(5))
     }
 
+    /** RSA-SHA256 check of an arbitrary claim, as Windows `Identity.Verify` does. */
+    fun verifyClaim(publicXmlBase64: String, claim: String, signatureBase64: String): Boolean {
+        return try {
+            if (publicXmlBase64.length > 8192 || signatureBase64.length > 2048 || claim.length > 4096) return false
+            val key = decodePublicKey(publicXmlBase64)
+            val verifier = Signature.getInstance("SHA256withRSA")
+            verifier.initVerify(key)
+            verifier.update(claim.toByteArray(Charsets.UTF_8))
+            verifier.verify(java.util.Base64.getDecoder().decode(signatureBase64))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun verifyPublishedKey(number: String, publicXmlBase64: String, signatureBase64: String): Boolean {
         return try {
             if (!number.matches(Regex("[0-9]{4,20}")) ||

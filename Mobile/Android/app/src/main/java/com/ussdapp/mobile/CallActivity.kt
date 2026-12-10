@@ -28,6 +28,7 @@ import io.livekit.android.renderer.SurfaceViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.VideoTrack
 import io.livekit.android.room.track.DataPublishReliability
+import com.ussdapp.relay.RelayHub
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -45,7 +46,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class CallActivity : Activity() {
+class CallActivity : Activity(), RelayHub.Listener {
     private val requestMediaPermissions = 61
     private val requestChooseFile = 62
     private val requestSaveFile = 63
@@ -53,6 +54,30 @@ class CallActivity : Activity() {
     private val chunkBytes = 6 * 1024
     private val dataTopic = "ussd.e2e.v1"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var relayMode = false
+    private var relayEnded = false
+    private var relayStartedAt = 0L
+    private lateinit var relayStatus: TextView
+    private lateinit var relayMedia: TextView
+    private lateinit var relayMute: Button
+    private lateinit var relayHangup: Button
+    private val relayTicker = android.os.Handler(Looper.getMainLooper())
+    private val relayTick = object : Runnable {
+        override fun run() {
+            if (!relayMode || relayEnded || isFinishing) return
+            val engine = RelayHub.engine ?: return
+            if (relayStartedAt == 0L && engine.active) relayStartedAt = System.currentTimeMillis()
+            val seconds = if (relayStartedAt == 0L) 0 else (System.currentTimeMillis() - relayStartedAt) / 1000
+            val route = if (engine.active) {
+                val proof = if (engine.peerProvedMedia) "peer confirmed the audio" else "waiting for the peer's receipt"
+                "Media: AES-CTR encrypted, carried by the relay - $proof"
+            } else {
+                "Media: not flowing yet"
+            }
+            relayMedia.text = route + if (engine.active) "  ·  ${seconds}s" else ""
+            relayTicker.postDelayed(this, 1000)
+        }
+    }
 
     private lateinit var apiInput: EditText
     private lateinit var nameInput: EditText
@@ -85,6 +110,12 @@ class CallActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val relayDial = intent.getStringExtra("relay_dial")
+        val relayAccept = intent.getBooleanExtra("relay_accept", false)
+        if (relayDial != null || relayAccept) {
+            showRelayCall(relayDial, relayAccept)
+            return
+        }
         val preferences = getSharedPreferences("assistant", MODE_PRIVATE)
         window.statusBarColor = Color.rgb(15, 23, 42)
         window.navigationBarColor = Color.rgb(15, 23, 42)
@@ -261,6 +292,133 @@ class CallActivity : Activity() {
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    /**
+     * The 700 app-number call: the same signalling and media the Windows app
+     * uses, carried inside the relay's TCP session because a phone cannot
+     * expect inbound UDP through a carrier NAT.
+     */
+    private fun showRelayCall(dial: String?, accept: Boolean) {
+        relayMode = true
+        RelayHub.addListener(this)
+        window.statusBarColor = Color.rgb(15, 23, 42)
+        window.navigationBarColor = Color.rgb(15, 23, 42)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(22), dp(18), dp(20))
+            setBackgroundColor(Color.rgb(15, 23, 42))
+        }
+        root.addView(TextView(this).apply {
+            text = "Encrypted call"
+            textSize = 22f
+            setTextColor(Color.rgb(226, 232, 240))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        relayStatus = TextView(this).apply {
+            text = if (accept) "Answering the invitation..." else "Calling #$dial..."
+            textSize = 16f
+            setTextColor(Color.rgb(96, 165, 250))
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        root.addView(relayStatus)
+        relayMedia = TextView(this).apply {
+            text = "Media: not flowing yet"
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, 0, 0, dp(18))
+        }
+        root.addView(relayMedia)
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        relayMute = Button(this).apply {
+            text = "Mute"
+            isAllCaps = false
+            contentDescription = "Mute or unmute the microphone"
+            setOnClickListener {
+                val active = RelayHub.engine ?: return@setOnClickListener
+                active.setMuted(!active.isMuted)
+                text = if (active.isMuted) "Unmute" else "Mute"
+            }
+        }
+        relayHangup = Button(this).apply {
+            text = "Hang up"
+            isAllCaps = false
+            primaryAction()
+            contentDescription = "End the call"
+            setOnClickListener {
+                RelayHub.engine?.hangup()
+                finish()
+            }
+        }
+        actions.addView(relayMute, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        actions.addView(relayHangup, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(actions)
+
+        root.addView(TextView(this).apply {
+            text = "Signalling is the desktop app's INVITE/ACCEPT handshake, signed with this phone's RSA identity. " +
+                "Audio is 16 kHz mono PCM in 20 ms frames, AES-CTR encrypted, carried in the relay's RM lines. " +
+                "Video to app numbers and direct UDP media are not part of this Android build."
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(18), 0, 0)
+        })
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.rgb(15, 23, 42))
+            addView(root)
+        })
+
+        val engine = RelayHub.engine
+        if (engine == null) {
+            relayStatus.text = "This phone is not connected to the relay. Go back, open SMS, enter the relay address and tap Connect."
+            return
+        }
+        if (accept) {
+            if (engine.inCall) {
+                relayStatus.text = "Connected to ${engine.peerNumber ?: "the caller"}."
+            } else {
+                requestMicrophone { engine.accept() }
+            }
+        } else if (dial != null) {
+            if (engine.inCall) {
+                relayStatus.text = "Call to #$dial is already in progress."
+            } else {
+                requestMicrophone {
+                    try {
+                        engine.dial(dial, false)
+                    } catch (error: Exception) {
+                        relayStatus.text = error.message ?: "The call could not be placed."
+                    }
+                }
+            }
+        }
+        relayTicker.post(relayTick)
+    }
+
+    override fun onCallState(state: String) {
+        if (!relayMode) return
+        if (::relayStatus.isInitialized) relayStatus.text = state
+    }
+
+    override fun onCallEnded(reason: String) {
+        if (!relayMode) return
+        relayEnded = true
+        if (::relayStatus.isInitialized) relayStatus.text = reason
+        if (::relayMedia.isInitialized) relayMedia.text = "Media stopped."
+        if (::relayHangup.isInitialized) relayHangup.isEnabled = false
+        if (::relayMute.isInitialized) relayMute.isEnabled = false
+        relayTicker.postDelayed({ if (!isFinishing) finish() }, 2500)
+    }
+
+    @Deprecated("Back should end the call, not leave it running invisibly")
+    override fun onBackPressed() {
+        if (relayMode) {
+            RelayHub.engine?.hangup()
+            finish()
+            return
+        }
+        super.onBackPressed()
+    }
 
     private fun Button.primaryAction() {
         background = getDrawable(R.drawable.button_primary)
@@ -836,6 +994,13 @@ class CallActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (relayMode) {
+            RelayHub.removeListener(this)
+            relayTicker.removeCallbacksAndMessages(null)
+            if (!isChangingConfigurations && !relayEnded) RelayHub.engine?.hangup()
+            super.onDestroy()
+            return
+        }
         leaveCall()
         scope.cancel()
         super.onDestroy()

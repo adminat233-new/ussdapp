@@ -77,6 +77,31 @@ class RelayClient(
         send("MSG|${field(to)}|${field(identity.number)}|$line")
     }
 
+    /** Call signalling: the same verbs the Windows app puts inside `MSG`. */
+    fun sendCallSignal(to: String, line: String) {
+        require(to.matches(Regex("[0-9]{4,20}")))
+        require(
+            line.startsWith("INVITE|") || line.startsWith("ACCEPT|") || line.startsWith("CONFIRM|") ||
+                line.startsWith("REJECT|") || line.startsWith("BUSY|") || line.startsWith("BYE|") ||
+                line.startsWith("DTMF|") || line.startsWith("VIDSWITCH|") ||
+                line.startsWith("MPORT|")
+        ) { "Unsupported call signal." }
+        send("MSG|${field(to)}|${field(identity.number)}|$line")
+    }
+
+    /** A media datagram carried over the relay, exactly `RM|to|from|base64`. */
+    fun sendRelayMedia(to: String, datagram: ByteArray) {
+        require(to.matches(Regex("[0-9]{4,20}")))
+        require(datagram.isNotEmpty() && datagram.size <= 65536)
+        val encoded = java.util.Base64.getEncoder().encodeToString(datagram)
+        send("RM|${field(to)}|${field(identity.number)}|$encoded")
+    }
+
+    fun askOnline(number: String) {
+        require(number.matches(Regex("[0-9]{4,20}")))
+        send("WHO|$number")
+    }
+
     fun sendControl(line: String) {
         require(line.startsWith("PUBK|") || line.startsWith("PKQ|"))
         send(line)

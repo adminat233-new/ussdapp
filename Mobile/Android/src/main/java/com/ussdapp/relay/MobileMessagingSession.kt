@@ -19,6 +19,9 @@ class MobileMessagingSession(
     private val pending = ArrayList<Pair<String, String>>()
     private val lock = Any()
 
+    /** Set by the shell once the relay is registered; call signalling then stops here. */
+    @Volatile var calls: RelayCallEngine? = null
+
     fun connect(token: String) {
         relay.connect()
         val verdict = relay.register(token)
@@ -95,8 +98,31 @@ class MobileMessagingSession(
                 onEvent("Relay has no published identity key for #$number; queued messages were not sent.")
             }
             "MSG" -> if (fields.size >= 4) receiveMessage(fields[2], fields[3])
+            "RM" -> {
+                if (fields.size >= 4) {
+                    val from = fields[2]
+                    val body = fields[3]
+                    try {
+                        calls?.onRelayMedia(from, body)
+                    } catch (error: Exception) {
+                        onEvent("Call media could not be read: ${error.message ?: "bad datagram"}")
+                    }
+                }
+            }
+            "WHO" -> {
+                if (fields.size >= 3) {
+                    val target = fields[1]
+                    val answer = fields[2]
+                    calls?.onWhoAnswer(target, answer == "yes")
+                }
+            }
+            "UNDELIVERABLE" -> {
+                if (fields.size >= 2) {
+                    calls?.onUndeliverable(fields[1])
+                    onEvent("Message could not be delivered: $line")
+                }
+            }
             "ERR" -> onEvent("Relay error: $line")
-            "UNDELIVERABLE" -> onEvent("Message could not be delivered: $line")
         }
     }
 
@@ -104,6 +130,22 @@ class MobileMessagingSession(
         if (from in blockedPeers) {
             onEvent("Rejected message from #$from because its identity key changed.")
             return
+        }
+        // Call signalling is authenticated by the RSA signature inside each
+        // frame (CALL|id|pub), not by the chat key, so it is routed before the
+        // sealed-mail gate instead of being rejected as "unsupported".
+        val engine = calls
+        if (engine != null && (wire.startsWith("INVITE|") || wire.startsWith("ACCEPT|") ||
+                wire.startsWith("CONFIRM|") || wire.startsWith("REJECT|") || wire.startsWith("BUSY|") ||
+                wire.startsWith("BYE|") || wire.startsWith("DTMF|") ||
+                wire.startsWith("VIDSWITCH|") || wire.startsWith("MPORT|"))
+        ) {
+            try {
+                if (engine.onSignal(from, wire)) return
+            } catch (error: Exception) {
+                onEvent("Call signal from #$from could not be handled: ${error.message ?: "error"}")
+                return
+            }
         }
         if (!wire.startsWith("ECHATK|")) {
             onEvent("Rejected unsealed or unsupported message content from #$from.")
