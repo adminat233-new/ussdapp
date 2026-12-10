@@ -45,6 +45,19 @@ Csharp/ussd_config.json
 *.wav
 *.pyc
 
+# Local edit backups and build leftovers
+*.bak_*
+*_bak_*
+*.old
+
+# Locally built APKs (CI publishes the installable preview)
+/releases/*.apk
+
+# Root-level UI screenshots and diagnostics
+/diag_*.png
+/shot_*.png
+/verify_*.png
+
 Csharp/chats/
 Csharp/recordings/
 Csharp/*.txt

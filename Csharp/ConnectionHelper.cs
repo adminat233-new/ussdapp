@@ -105,33 +105,61 @@ namespace UssdApp
             catch { return false; }
         }
 
-        // ── Windows Firewall — allow this exe inbound ──────────────────
-        // Without an inbound rule the relay port is blocked by the Windows
-        // firewall, so a mate on the internet cannot connect.
-        public static void EnsureFirewallRule(int port)
+        // A Run key is a standing side effect. The user must ask for it; having
+        // an agent exe on disk, hosting a relay, or opening the app is not consent.
+        public static bool ShouldRegisterAtLogin(bool alwaysAwake)
         {
+            return alwaysAwake;
+        }
+
+        // ── Windows Firewall — allow this exe inbound ──────────────────
+        // Only called from the explicit firewall-opt-in checkbox. It reports
+        // both whether the rule is present afterwards and whether this call
+        // added it, so the UI cannot claim success when netsh was refused.
+        public static bool EnsureFirewallRule(int port)
+        {
+            bool added;
+            return EnsureFirewallRule(port, out added);
+        }
+
+        public static bool EnsureFirewallRule(int port, out bool added)
+        {
+            added = false;
             try
             {
-                string exe = Process.GetCurrentProcess().MainModule.FileName;
-                // netsh advfirewall does not require elevation when it already
-                // exists; deleting + re-adding is idempotent.
                 string name = "USSD Manager Pro";
-                // Check if the rule exists first
                 ProcessStartInfo check = new ProcessStartInfo("netsh",
                     "advfirewall firewall show rule name=\"" + name + "\"")
-                { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true };
-                Process p = Process.Start(check);
-                string output = p.StandardOutput.ReadToEnd();
-                p.WaitForExit();
-                if (output.Contains(name)) return; // already exists
-                // Add inbound rule for the relay TCP port
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (Process p = Process.Start(check))
+                {
+                    string output = p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEnd();
+                    p.WaitForExit();
+                    if (p.ExitCode == 0 && output.Contains(name))
+                    {
+                        added = true;   // already present; the UI says "added or already present"
+                        return true;
+                    }
+                }
+
                 ProcessStartInfo add = new ProcessStartInfo("netsh",
                     "advfirewall firewall add rule name=\"" + name + "\" protocol=TCP " +
                     "dir=in localport=" + port + " action=allow profile=any")
                 { CreateNoWindow = true, UseShellExecute = false };
-                Process.Start(add);
+                using (Process p = Process.Start(add))
+                {
+                    p.WaitForExit();
+                    added = p.ExitCode == 0;
+                    return added;
+                }
             }
-            catch { }
+            catch { return false; }
         }
 
         // ── Device capability probes ───────────────────────────────────
@@ -259,32 +287,38 @@ namespace UssdApp
             return sb.ToString();
         }
 
-        // ── Auto-start the relay when hosting ─────────────────────────
-        // When the user enables "Host server", also:
-        //   - open the firewall port
-        //   - set up UPnP port mapping (if router supports it)
-        //   - generate a seed line and show it prominently
+        // ── Relay startup guidance ────────────────────────────────────
+        // Hosting a relay is an explicit action; the Windows Firewall rule is
+        // still a separate opt-in. Nothing here changes machine policy.
         public static void OnHostStarted(int port, string fingerprint, string advertise, Action<string> log)
         {
-            EnsureFirewallRule(port);
-            log("Relay started on port " + port + " — firewall rule added.");
+            log("Relay started on port " + port + ".");
+            log("If the port is blocked, tick 'Allow relay port through Windows Firewall' in the Dialer.");
             log("Your relay fingerprint: " + fingerprint);
             log("To let a mate connect: Settings > Identity & Network > Connection Card");
             log("They paste the SEED LINE into their relays.seed and restart the app.");
         }
 
-        // ── First-run: auto-configure everything ──────────────────────
-        // Called on first run after the identity is minted. Does the minimum
-        // needed for "open → reachable" without asking the user anything.
+        // ── First-run: report capabilities without silent persistence ──
+        // Called on first run after the identity is minted. Device probes are
+        // read-only; the sign-in Run key is written only when the user has
+        // already ticked "Always awake" (always_awake).
         public static void AutoConfigureFirstRun(
-            string agentExe, string homeDir, string relayAddr,
+            string agentExe, string homeDir, string relayAddr, bool alwaysAwake,
             Action<string, bool> log)
         {
-            // 1. Register the background wake agent at login
-            bool bgOk = RegisterBackgroundAtLogin(agentExe, homeDir, relayAddr);
-            log(bgOk
-                ? "Background: will stay connected even when the window is closed (registered at sign-in)."
-                : "Background: could not register at sign-in (Run key not writable). Reachable while the app is open only.", bgOk);
+            // 1. Background wake agent: opt-in only.
+            if (!ShouldRegisterAtLogin(alwaysAwake))
+            {
+                log("Background: not registered at sign-in. Tick 'Always awake' if you want that.", true);
+            }
+            else
+            {
+                bool bgOk = RegisterBackgroundAtLogin(agentExe, homeDir, relayAddr);
+                log(bgOk
+                    ? "Background: will stay connected even when the window is closed (registered at sign-in)."
+                    : "Background: could not register at sign-in (Run key not writable). Reachable while the app is open only.", bgOk);
+            }
 
             // 2. Probe audio
             bool micOk = ProbeAudioInput();

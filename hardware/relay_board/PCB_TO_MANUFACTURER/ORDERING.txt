@@ -1,0 +1,33 @@
+READ THIS FIRST
+
+Send to PCB fab today:
+  MECHANICAL_PROTOTYPE_FAB_READY\prototype_plate_gerbers.zip
+
+Do NOT send today:
+  LOGIC_BOARD_CONCEPT_NOT_FAB_READY\
+
+Mechanical prototype order:
+  120 x 130 mm
+  1.6 mm FR4
+  single-sided okay for this blank plate; inspect stackup
+  NPTH holes: 8 x 2.7 mm + 8 x 3.2 mm
+  no copper plating required
+  no logic population
+  no RF claim
+  optional M3 standoff STL is separate, not PCB fabrication
+
+Custom logic PCB cannot be ordered until:
+  no concept:* footprints
+  no TBD pins
+  no TBD module pinouts
+  real KiCad footprints
+  ERC pass
+  DRC pass
+  routed power/RGMII/PCIe/USB/RF
+  controlled impedance stackup
+  antenna keepouts
+  logic-board Gerbers + Excellon drill + XY + STEP
+  fab first-article check
+  physical and regulatory testing
+
+See KNOWN_BLOCKERS.md.

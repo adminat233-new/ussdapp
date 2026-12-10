@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.AlertDialog
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Bundle
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -17,6 +20,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.telephony.TelephonyManager
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
@@ -28,6 +32,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import org.json.JSONArray
@@ -35,6 +40,7 @@ import com.ussdapp.relay.AgentReply
 import com.ussdapp.relay.AndroidRelayIdentity
 import com.ussdapp.relay.GeminiAssistant
 import com.ussdapp.relay.MobileAgent
+import com.ussdapp.relay.MobileIdentityStore
 import com.ussdapp.relay.MobileMessagingSession
 import com.ussdapp.relay.RelayClient
 import com.ussdapp.relay.TrackerClient
@@ -59,6 +65,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var speakRepliesToggle: CheckBox
     private lateinit var responseView: TextView
     private lateinit var relayEventsView: TextView
+    private lateinit var identityStore: MobileIdentityStore
+    private lateinit var myNumberView: TextView
+    private lateinit var myNumberStatus: TextView
     private lateinit var relayHostInput: EditText
     private lateinit var relayPortInput: EditText
     private lateinit var relayNumberInput: EditText
@@ -93,6 +102,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val preferences = getSharedPreferences("assistant", MODE_PRIVATE)
+        identityStore = MobileIdentityStore(this)
         readMobileContacts(preferences)
         agent = MobileAgent(preferences.getString("wake_name", "Ussd") ?: "Ussd")
         ai = GeminiAssistant(this)
@@ -101,43 +111,71 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         window.statusBarColor = Color.rgb(15, 23, 42)
         window.navigationBarColor = Color.rgb(15, 23, 42)
 
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(15, 23, 42))
+        }
         val appRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(15, 23, 42))
         }
+        // The drawer is assigned after the page list exists; the app bar only
+        // needs a stable name to call.
+        var openDrawer: () -> Unit = {}
         val appBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(12), dp(14), dp(12))
+            setPadding(dp(10), dp(10), dp(14), dp(10))
             setBackgroundColor(Color.rgb(30, 41, 59))
         }
+        appBar.addView(Button(this).apply {
+            text = "\u2630"
+            isAllCaps = false
+            textSize = 20f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setTextColor(Color.rgb(226, 232, 240))
+            background = roundedSurface(Color.rgb(51, 65, 85), dp(10))
+            contentDescription = "Open navigation"
+            setOnClickListener { openDrawer() }
+        }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
         val brand = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         brand.addView(TextView(this).apply {
             text = "\u25C9"
-            textSize = 23f
+            textSize = 20f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = roundedSurface(Color.rgb(59, 130, 246), dp(13))
-        }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(12) })
+            background = roundedSurface(Color.rgb(59, 130, 246), dp(12))
+        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
         val brandTitle = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         brandTitle.addView(TextView(this).apply {
-            text = "USSD Manager"
-            textSize = 16f
+            text = "USSD MANAGER PRO"
+            textSize = 9f
+            setTextColor(Color.rgb(96, 165, 250))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            letterSpacing = 0.08f
+        })
+        val navigationTitle = TextView(this).apply {
+            text = "Dialer"
+            textSize = 15f
             setTextColor(Color.rgb(226, 232, 240))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-        })
+        }
+        brandTitle.addView(navigationTitle)
         brandTitle.addView(TextView(this).apply {
-            text = "Communication, made simple"
-            textSize = 12f
+            text = "My number " + MobileIdentityStore.format(identityStore.number)
+            textSize = 10f
             setTextColor(Color.rgb(148, 163, 184))
         })
         brand.addView(brandTitle)
         appBar.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         appBar.addView(Button(this).apply {
-            text = "Calls"
+            text = "Video"
             isAllCaps = false
             textSize = 12f
             primaryAction()
@@ -148,19 +186,25 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         })
         appRoot.addView(appBar)
 
+        val dialerContent = createPageContent()
         val contactsContent = createPageContent()
-        val chatContent = createPageContent()
-        val callsContent = createPageContent()
+        val videoContent = createPageContent()
+        val smsContent = createPageContent()
+        val simContent = createPageContent()
         val ussdContent = createPageContent()
-        val moreContent = createPageContent()
+        val appsContent = createPageContent()
+        val agentContent = createPageContent()
+        addPageHeading(dialerContent, "Dialer", "Cellular and internet calling. This phone can hand a carrier number to the system dialer; dialing a Windows 700 app number is not available yet.")
         addPageHeading(contactsContent, "Contacts", "Save app numbers on this device. No phone contacts are read.")
-        addPageHeading(chatContent, "SMS / secure chat", "Send encrypted in-app messages through your configured relay. This is not carrier SMS.")
-        addPageHeading(callsContent, "Dialer", "Calls use invitation codes and your configured LiveKit service. Cross-platform 700 app-number dialing is not available yet.")
+        addPageHeading(videoContent, "Video Call", "Voice and encrypted internet rooms. Create an invitation for a friend, or join theirs.")
+        addPageHeading(smsContent, "SMS", "Messages, LAN peers and sealed relay chat. This is not carrier SMS.")
+        addPageHeading(simContent, "SIM Manager", "Device and network details an ordinary app can read. Carrier-only identifiers are not exposed by Android.")
         addPageHeading(ussdContent, "USSD", "On supported Android phones, open the system dialer with a code for you to review and submit.")
-        addPageHeading(moreContent, "More", "Assistant provider settings and privacy information.")
+        addPageHeading(appsContent, "Apps", "Companion bridges, Laptop Tracker and utilities.")
+        addPageHeading(agentContent, "Agent", "Your local and AI assistant.")
 
         var navigateToPage: (Int) -> Unit = {}
-        val agentPanel = addSectionCard(moreContent, "Agent workspace",
+        val agentPanel = addSectionCard(agentContent, "Agent workspace",
             "Ask a question or run a local assistant command. Requests are sent only when you submit them; this assistant cannot control devices.")
         wakeNameInput = EditText(this).apply {
             hint = "Voice wake name"
@@ -246,7 +290,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         speakRepliesToggle = speakReplies
         agentPanel.addView(speakReplies)
-        val providerPanel = addSectionCard(moreContent, "AI provider",
+        val providerPanel = addSectionCard(agentContent, "AI provider",
             "Use your own API key. It is stored on this device and sent only when you submit an AI prompt.")
         providerPanel.addView(TextView(this).apply {
             text = "AI model: ${GeminiAssistant.DEFAULT_MODEL}\nPrompts are sent to Google only when you ask. " +
@@ -275,7 +319,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
             }
         })
-        moreContent.addView(TextView(this).apply {
+        appsContent.addView(TextView(this).apply {
             text = "Privacy: relay connections, calls, and tracking actions start only when you choose them. Location is shared only after a one-time request and Android permission."
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
@@ -313,32 +357,101 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
 
-        val relayPanel = addSectionCard(chatContent, "Relay connection",
+        val identityPanel = addSectionCard(smsContent, "My app number",
+            "This phone was issued the number below on first launch. It is the address a Windows contact messages or dials; share it. You do not have to invent a number or a token.")
+        myNumberView = TextView(this).apply {
+            text = MobileIdentityStore.format(identityStore.number)
+            textSize = 26f
+            setTextColor(Color.WHITE)
+            setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            setTextIsSelectable(true)
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        identityPanel.addView(myNumberView)
+        val identityActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        identityActions.addView(Button(this).apply {
+            text = "Copy number"
+            isAllCaps = false
+            setOnClickListener {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("App number", identityStore.number))
+                Toast.makeText(this@MainActivity, "App number copied.", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        identityActions.addView(Button(this).apply {
+            text = "Share number"
+            isAllCaps = false
+            setOnClickListener {
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        "My USSD Manager app number is " +
+                            MobileIdentityStore.format(identityStore.number) +
+                            " (" + identityStore.number + ")."
+                    )
+                }
+                try {
+                    startActivity(Intent.createChooser(share, "Share app number"))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(this@MainActivity, "No app can share text.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        identityPanel.addView(identityActions)
+        myNumberStatus = TextView(this).apply {
+            text = "Stored on this device. A relay registration token was generated with it; the app fills that in for you."
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        identityPanel.addView(myNumberStatus)
+        identityPanel.addView(Button(this).apply {
+            text = "Get a different number"
+            isAllCaps = false
+            setOnClickListener { confirmRegenerateNumber() }
+        })
+
+        val relayPanel = addSectionCard(smsContent, "Relay connection",
             "Compatible with the Windows ECHATK format. The app contacts your relay only when you tap Connect. TLS certificate and hostname validation stay enabled.")
         relayHostInput = EditText(this).apply {
             hint = "Relay hostname or IP"
             isSingleLine = true
+            setText(identityStore.relayHost)
         }
         relayPanel.addView(relayHostInput)
         relayPortInput = EditText(this).apply {
             hint = "Relay TCP port"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             isSingleLine = true
+            if (identityStore.relayPort in 1..65535)
+                setText(identityStore.relayPort.toString())
         }
         relayPanel.addView(relayPortInput)
         relayNumberInput = EditText(this).apply {
             hint = "Your app number"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             isSingleLine = true
+            setText(identityStore.number)
         }
         relayPanel.addView(relayNumberInput)
         relayTokenInput = EditText(this).apply {
-            hint = "Relay registration token"
+            hint = "Relay registration token (generated)"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSingleLine = true
+            setText(identityStore.token)
         }
         relayPanel.addView(relayTokenInput)
+        relayPanel.addView(TextView(this).apply {
+            text = "The number and token above were issued to this phone. Leave them as they are unless the relay says the number is already taken."
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(2), 0, dp(4))
+        })
         relayPanel.addView(Button(this).apply {
             text = "Connect to relay (TLS)"
             isAllCaps = false
@@ -370,7 +483,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         relayPanel.addView(relayEventsView)
 
-        val trackerPanel = addSectionCard(moreContent, "Device tracking",
+        val trackerPanel = addSectionCard(appsContent, "Device tracking",
             "Pair devices you control with your HTTPS tracker service. Status and lost-mode actions run only when tapped. Location sharing is a separate one-time action and requires Android permission.")
         trackerUrlInput = EditText(this).apply {
             hint = "Tracker service URL (https://...)"
@@ -485,7 +598,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
 
-        val trackerApps = addSectionCard(moreContent, "Laptop Tracker",
+        val trackerApps = addSectionCard(appsContent, "Laptop Tracker",
             "The dedicated Laptop Tracker app manages device pairing, account access, permissions, and tracking. This launcher does not add remote shell or hidden device controls.")
         appsStatusView = TextView(this).apply {
             text = "Open More to launch Laptop Tracker. If it is not installed, Android will ask you to confirm installation."
@@ -506,16 +619,90 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, dp(12), 0, 0)
         })
-        val callPanel = addSectionCard(callsContent, "Start or join a call",
-            "Create an invitation and share it with a friend, or join their invitation. Mobile calls do not dial Windows 700 app numbers.")
-        callPanel.addView(Button(this).apply {
+        val dialPanel = addSectionCard(dialerContent, "Cellular and internet calling",
+            "Hand a carrier number to the system dialer, where you review it and press Call. This app does not place carrier calls itself.")
+        val dialInput = EditText(this).apply {
+            hint = "Phone number, e.g. +234 801 234 5678"
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            isSingleLine = true
+        }
+        dialPanel.addView(dialInput)
+        val dialStatus = TextView(this).apply {
+            text = "Nothing has been dialled."
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        dialPanel.addView(dialStatus)
+        dialPanel.addView(Button(this).apply {
+            text = "Open system dialer"
+            isAllCaps = false
+            primaryAction()
+            setOnClickListener {
+                val number = dialInput.text.toString().trim()
+                if (!number.matches(Regex("^[+0-9()*#\\s-]{3,}$"))) {
+                    dialStatus.text = "Enter a phone number first. Nothing was opened."
+                    return@setOnClickListener
+                }
+                try {
+                    startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
+                    dialStatus.text = "Review the number in your phone dialer. The call starts only when you tap Call there."
+                } catch (error: ActivityNotFoundException) {
+                    dialStatus.text = "No system dialer is available: ${error.message ?: "operation unavailable"}"
+                }
+            }
+        })
+        dialPanel.addView(TextView(this).apply {
+            text = "Your app number is " + MobileIdentityStore.format(identityStore.number) +
+                ". It works for secure chat and relay registration. Dialling a Windows 700 app number from this phone is not available yet."
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(12), 0, 0)
+        })
+
+        val videoPanel = addSectionCard(videoContent, "Voice and video rooms",
+            "Create an invitation and share it with a friend, or join their invitation. Rooms use your configured LiveKit service; this is not 700 app-number dialling.")
+        videoPanel.addView(Button(this).apply {
             text = "Open call center"
             isAllCaps = false
             primaryAction()
             setOnClickListener { startActivity(Intent(this@MainActivity, CallActivity::class.java)) }
         })
-        callPanel.addView(TextView(this).apply {
-            text = "A reachable LiveKit service is required. Windows/mobile calling has not yet been verified on real devices and independent networks."
+        videoPanel.addView(TextView(this).apply {
+            text = "A reachable LiveKit service is required. Windows-to-mobile calling has not yet been verified on real devices and independent networks."
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(12), 0, 0)
+        })
+
+        val simPanel = addSectionCard(simContent, "Device & network",
+            "Values an ordinary app can read without carrier access. ICCID, IMSI and modem AT commands are not exposed to apps on Android.")
+        val telephony = try {
+            getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        } catch (_: Exception) {
+            null
+        }
+        addKeyValue(simPanel, "Manufacturer", Build.MANUFACTURER ?: "Unknown")
+        addKeyValue(simPanel, "Model", Build.MODEL ?: "Unknown")
+        addKeyValue(simPanel, "Android", Build.VERSION.RELEASE ?: "Unknown")
+        addKeyValue(simPanel, "SIM operator", safeText { telephony?.simOperatorName } ?: "Not available")
+        addKeyValue(simPanel, "Network operator", safeText { telephony?.networkOperatorName } ?: "Not available")
+        addKeyValue(simPanel, "SIM state", simStateLabel(telephony?.simState ?: TelephonyManager.SIM_STATE_UNKNOWN))
+        simPanel.addView(TextView(this).apply {
+            text = "SIM serial (ICCID), subscriber ID (IMSI) and modem AT commands are deliberately not read: Android does not give them to ordinary apps, and this build has no modem service."
+            textSize = 12f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(12), 0, 0)
+        })
+
+        val aboutPanel = addSectionCard(appsContent, "About this build",
+            "USSD Manager Pro for Android. The Windows app exposes a much larger surface; this page states what is shared and what is not.")
+        addKeyValue(aboutPanel, "Version", appVersionName())
+        addKeyValue(aboutPanel, "Package", packageName)
+        addKeyValue(aboutPanel, "My app number", MobileIdentityStore.format(identityStore.number))
+        addKeyValue(aboutPanel, "Identity key", "Android Keystore, RSA-2048, Windows XML format")
+        aboutPanel.addView(TextView(this).apply {
+            text = "Not in this Android build yet: 700 app-number dialling, SIM/modem telemetry, WiFi mesh, sneakernet folder, group calls and file transfer. The app does not claim those here."
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, dp(12), 0, 0)
@@ -626,7 +813,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
 
-        val pages = listOf(callsContent, contactsContent, chatContent, ussdContent, moreContent).map { page ->
+        val pageTitles = listOf(
+            "Dialer", "Contacts", "Video Call", "SMS",
+            "SIM Manager", "USSD", "Apps", "Agent"
+        )
+        val pages = listOf(
+            dialerContent, contactsContent, videoContent, smsContent,
+            simContent, ussdContent, appsContent, agentContent
+        ).map { page ->
             ScrollView(this).apply {
                 isFillViewport = true
                 setBackgroundColor(Color.rgb(15, 23, 42))
@@ -645,34 +839,140 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
-        val navBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(Color.rgb(30, 41, 59))
+        // Navigation mirrors the Windows shell: grouped COMMUNICATION /
+        // DEVICE TOOLS / ASSISTANT destinations in a drawer, with the current
+        // page named in the app bar. The bottom bar had five slots and hid
+        // Video Call, SIM Manager, Apps and Agent behind "More".
+        var selectPage: (Int) -> Unit = {}
+        var closeDrawer: () -> Unit = {}
+        val drawerItems = mutableListOf<Pair<Int, TextView>>()
+        val drawerWidth = minOf(dp(312), (resources.displayMetrics.widthPixels * 0.82f).toInt())
+        val drawer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(17, 24, 39))
+            setPadding(dp(16), dp(22), dp(16), dp(16))
+            visibility = View.GONE
         }
-        val destinations = listOf("Dialer", "Contacts", "SMS", "USSD", "More")
-        val navLabels = listOf("◉\nDialer", "◎\nContacts", "✉\nSMS", "✳\nUSSD", "⋯\nMore")
-        val navButtons = navLabels.mapIndexed { index, label ->
-            val destination = destinations[index]
-            Button(this).apply {
-                text = label
-                isAllCaps = false
-                textSize = 11f
-                minHeight = dp(56)
-                minimumHeight = dp(56)
-                minWidth = 0
-                contentDescription = "Show $destination"
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-            }.also { button ->
-                navBar.addView(button, LinearLayout.LayoutParams(0, -2, 1f).apply {
-                    leftMargin = dp(4)
-                    rightMargin = dp(4)
-                })
+        drawer.addView(TextView(this).apply {
+            text = "USSD MANAGER PRO"
+            textSize = 10f
+            setTextColor(Color.rgb(96, 165, 250))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            letterSpacing = 0.08f
+        })
+        drawer.addView(TextView(this).apply {
+            text = "Communication, made simple"
+            textSize = 13f
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(2), 0, dp(2))
+        })
+        drawer.addView(TextView(this).apply {
+            text = "My number " + MobileIdentityStore.format(identityStore.number)
+            textSize = 14f
+            setTextColor(Color.rgb(226, 232, 240))
+            setTypeface(android.graphics.Typeface.MONOSPACE)
+            setPadding(0, dp(2), 0, dp(10))
+            setTextIsSelectable(true)
+        })
+        fun addDrawerSection(title: String) {
+            drawer.addView(TextView(this).apply {
+                text = title
+                textSize = 10f
+                setTextColor(Color.rgb(100, 116, 139))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                letterSpacing = 0.12f
+                setPadding(dp(12), dp(14), dp(12), dp(6))
+            })
+        }
+        fun addDrawerItem(index: Int, icon: String, label: String) {
+            val row = TextView(this).apply {
+                text = "$icon   $label"
+                textSize = 15f
+                setTextColor(Color.rgb(203, 213, 225))
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Open $label"
+                setOnClickListener {
+                    selectPage(index)
+                    closeDrawer()
+                }
+            }
+            drawerItems.add(index to row)
+            drawer.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(2) })
+        }
+        addDrawerSection("COMMUNICATION")
+        addDrawerItem(0, "\uD83D\uDCDE", "Dialer")
+        addDrawerItem(1, "\uD83D\uDC65", "Contacts")
+        addDrawerItem(2, "\uD83D\uDCF9", "Video Call")
+        addDrawerItem(3, "\uD83D\uDCAC", "SMS")
+        addDrawerSection("DEVICE TOOLS")
+        addDrawerItem(4, "\uD83D\uDCF1", "SIM Manager")
+        addDrawerItem(5, "\uD83D\uDDA5", "USSD")
+        addDrawerItem(6, "\u22F9", "Apps")
+        addDrawerSection("ASSISTANT")
+        addDrawerItem(7, "\uD83E\uDD16", "Agent")
+        drawer.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
+        drawer.addView(Button(this).apply {
+            text = "Privacy & limits"
+            isAllCaps = false
+            textSize = 12f
+            minHeight = 0
+            minimumHeight = 0
+            setOnClickListener {
+                closeDrawer()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Privacy & limits")
+                    .setMessage(
+                        "Relay connections, calls and tracking actions start only when you choose them. " +
+                            "Location is shared only after a one-time request and Android permission.\n\n" +
+                            "This Android build does not yet dial Windows 700 app numbers, read SIM " +
+                            "telemetry through a modem, join the WiFi mesh, or use a shared folder. " +
+                            "Those remain Windows-only for now."
+                    )
+                    .setPositiveButton("Close", null)
+                    .show()
+            }
+        })
+        drawer.addView(TextView(this).apply {
+            text = "v" + appVersionName() + " · Android"
+            textSize = 10f
+            setTextColor(Color.rgb(100, 116, 139))
+            setPadding(dp(12), dp(6), dp(12), 0)
+        })
+
+        val scrim = View(this).apply {
+            setBackgroundColor(Color.argb(170, 0, 0, 0))
+            visibility = View.GONE
+        }
+
+        scrim.setOnClickListener { closeDrawer() }
+        openDrawer = {
+            if (!drawerOpen) {
+                drawerOpen = true
+                drawer.visibility = View.VISIBLE
+                drawer.translationX = -drawerWidth.toFloat()
+                drawer.animate().translationX(0f).setDuration(200).start()
+                scrim.visibility = View.VISIBLE
+                scrim.alpha = 0f
+                scrim.animate().alpha(1f).setDuration(200).start()
             }
         }
-        appRoot.addView(navBar)
-        fun selectPage(index: Int) {
+        closeDrawer = {
+            if (drawerOpen) {
+                drawerOpen = false
+                drawer.animate().translationX(-drawerWidth.toFloat()).setDuration(180)
+                    .withEndAction { drawer.visibility = View.GONE }.start()
+                scrim.animate().alpha(0f).setDuration(180)
+                    .withEndAction { scrim.visibility = View.GONE }.start()
+            }
+        }
+        closeDrawerAction = closeDrawer
+
+        selectPage = { index ->
             val selected = index.coerceIn(0, pages.lastIndex)
             val changed = selected != selectedPage
             if (changed) {
@@ -685,43 +985,107 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     animate().alpha(1f).translationY(0f).setDuration(180).start()
                 }
             }
-            navButtons.forEachIndexed { buttonIndex, button ->
-                val active = buttonIndex == selected
-                button.setTextColor(if (active) Color.WHITE else Color.rgb(148, 163, 184))
-                button.background = roundedSurface(
-                    if (active) Color.rgb(59, 130, 246) else Color.rgb(15, 23, 42),
-                    dp(12)
-                )
-                button.isSelected = active
+            drawerItems.forEach { (itemIndex, row) ->
+                val active = itemIndex == selected
+                row.setTextColor(if (active) Color.WHITE else Color.rgb(203, 213, 225))
+                row.background = if (active)
+                    roundedSurface(Color.rgb(37, 99, 235), dp(10))
+                else
+                    null
+                row.isSelected = active
             }
             selectedPage = selected
+            navigationTitle.text = pageTitles[selected]
         }
         navigateToPage = { index -> selectPage(index) }
-        navButtons.forEachIndexed { index, button -> button.setOnClickListener { selectPage(index) } }
-        setContentView(appRoot)
-        selectPage(restoredPage(state))
+
+        root.addView(appRoot, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        root.addView(scrim, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        root.addView(drawer, FrameLayout.LayoutParams(
+            drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START
+        ))
+        setContentView(root)
+        // First launch: the number card lives on SMS, so open it rather than
+        // dropping the person on a dialer with nothing to dial yet.
+        selectPage(if (identityStore.firstRun) 3 else restoredPage(state))
+        if (identityStore.firstRun) showIssuedNumberDialog()
+    }
+
+    private fun showIssuedNumberDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Your app number is ready")
+            .setMessage(
+                "This phone was issued " + MobileIdentityStore.format(identityStore.number) +
+                    ".\n\nGive that number to the person on Windows. They can message it, and " +
+                    "it will be the number this phone registers under.\n\nTo connect, open SMS, " +
+                    "enter the relay host and port, then tap Connect. The number and token are " +
+                    "already filled in for you."
+            )
+            .setPositiveButton("Got it", null)
+            .show()
+    }
+
+    private fun confirmRegenerateNumber() {
+        AlertDialog.Builder(this)
+            .setTitle("Get a different number?")
+            .setMessage(
+                "This replaces this phone's app number and registration token. Contacts must " +
+                    "use the new number, and the relay treats this phone as a new device. Do it " +
+                    "only if the relay says the current number is taken, or if you want a fresh " +
+                    "identity."
+            )
+            .setNegativeButton("Keep current", null)
+            .setPositiveButton("Replace") { _, _ ->
+                val fresh = identityStore.regenerate()
+                if (::myNumberView.isInitialized) {
+                    myNumberView.text = MobileIdentityStore.format(fresh)
+                    relayNumberInput.setText(fresh)
+                    relayTokenInput.setText(identityStore.token)
+                    myNumberStatus.text = "New number issued: " +
+                        MobileIdentityStore.format(fresh) + ". Share it with your contact."
+                }
+                appendRelayEvent(
+                    "A new app number was issued: " + MobileIdentityStore.format(fresh) +
+                        ". Reconnect to register it."
+                )
+            }
+            .show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putInt("selected_page", selectedPage)
-        outState.putInt("selected_page_v3", selectedPage)
+        outState.putInt("selected_page_v4", selectedPage)
         super.onSaveInstanceState(outState)
     }
 
     private var selectedPage = 0
+    private var drawerOpen = false
+    private var closeDrawerAction: () -> Unit = {}
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (drawerOpen) {
+            closeDrawerAction()
+        } else {
+            super.onBackPressed()
+        }
+    }
 
     private fun restoredPage(state: Bundle?): Int {
         if (state == null) return 0
-        if (state.containsKey("selected_page_v3"))
-            return state.getInt("selected_page_v3", 0).coerceIn(0, 4)
-        val oldPage = if (state.containsKey("selected_page_v2"))
-            state.getInt("selected_page_v2", 0)
-        else
-            state.getInt("selected_page", 0)
-        return when (oldPage) {
-            1 -> 2
-            3 -> 0
-            2, 4 -> 4
+        if (state.containsKey("selected_page_v4")) {
+            return state.getInt("selected_page_v4", 0).coerceIn(0, 7)
+        }
+        // Older saves used five pages: Dialer, Contacts, SMS, USSD, More.
+        val old = state.getInt("selected_page_v3", state.getInt("selected_page", 0))
+        return when (old) {
+            1 -> 1  // Contacts
+            2 -> 3  // SMS
+            3 -> 5  // USSD
+            4 -> 6  // More -> Apps
             else -> 0
         }
     }
@@ -798,7 +1162,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 !packageManager.canRequestPackageInstalls()) {
                 appsStatusView.text =
-                    "Allow USSD Manager to install apps in Android settings, then return and tap Open Laptop Tracker."
+                    "Allow USSD Manager Pro to install apps in Android settings, then return and tap Open Laptop Tracker."
                 startActivity(Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:$packageName")
@@ -834,7 +1198,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     companion object {
         private const val LAPTOP_TRACKER_PACKAGE = "com.find.tracker"
         private const val LAPTOP_TRACKER_APK_ASSET = "laptop-tracker.apk"
-        private const val DEFAULT_TRACKER_SERVICE_URL = "https://laptop-tracker-1.onrender.com"
+        private const val DEFAULT_TRACKER_SERVICE_URL = "https://laptop-tracker-k9vi.onrender.com"
     }
 
     private fun addSectionCard(parent: LinearLayout, title: String, description: String): LinearLayout {
@@ -871,6 +1235,53 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun safeText(read: () -> String?): String? =
+        try {
+            read()?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun simStateLabel(state: Int): String = when (state) {
+        TelephonyManager.SIM_STATE_READY -> "Ready"
+        TelephonyManager.SIM_STATE_ABSENT -> "No SIM"
+        TelephonyManager.SIM_STATE_PIN_REQUIRED -> "PIN required"
+        TelephonyManager.SIM_STATE_PUK_REQUIRED -> "PUK required"
+        TelephonyManager.SIM_STATE_NETWORK_LOCKED -> "Network locked"
+        TelephonyManager.SIM_STATE_NOT_READY -> "Not ready"
+        TelephonyManager.SIM_STATE_PERM_DISABLED -> "Permanently disabled"
+        TelephonyManager.SIM_STATE_CARD_IO_ERROR -> "Card I/O error"
+        else -> "Unknown"
+    }
+
+    private fun appVersionName(): String = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "Unknown"
+    } catch (_: Exception) {
+        "Unknown"
+    }
+
+    private fun addKeyValue(parent: LinearLayout, label: String, value: String) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 13f
+            setTextColor(Color.rgb(148, 163, 184))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(TextView(this).apply {
+            text = value
+            textSize = 13f
+            setTextColor(Color.rgb(226, 232, 240))
+            gravity = Gravity.END
+            setTextIsSelectable(true)
+        }, LinearLayout.LayoutParams(-2, -2))
+        parent.addView(row)
+    }
 
     private fun addTrackerButton(
         parent: LinearLayout,
@@ -1210,18 +1621,27 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun connectRelay() {
         val host = relayHostInput.text.toString().trim()
         val port = relayPortInput.text.toString().toIntOrNull()
-        val number = relayNumberInput.text.toString().trim()
-        val token = relayTokenInput.text.toString()
-        if (host.isBlank() || port == null || port !in 1..65535 ||
-            !number.matches(Regex("[0-9]{4,20}")) || token.isBlank()) {
-            appendRelayEvent("Enter a relay host, valid TCP port, 4-20 digit app number, and registration token.")
+        val typedNumber = relayNumberInput.text.toString()
+        val number = identityStore.adoptNumber(typedNumber)
+        if (MobileIdentityStore.digits(typedNumber) != number) {
+            relayNumberInput.setText(number)
+            appendRelayEvent(
+                "Kept the number issued to this phone (" +
+                    MobileIdentityStore.format(number) +
+                    "). Tap \"Get a different number\" to change it."
+            )
+        }
+        val token = relayTokenInput.text.toString().trim().ifBlank { identityStore.token }
+        if (host.isBlank() || port == null || port !in 1..65535) {
+            appendRelayEvent("Enter the relay host and a valid TCP port.")
             return
         }
+        identityStore.saveRelay(host, port)
+        if (relayTokenInput.text.toString().isBlank()) relayTokenInput.setText(identityStore.token)
         val generation = ++relayConnectGeneration
         messaging?.close()
         messaging = null
-        relayTokenInput.text.clear()
-        appendRelayEvent("Connecting to $host:$port...")
+        appendRelayEvent("Connecting to $host:$port as #$number...")
         Thread({
             var pendingSession: MobileMessagingSession? = null
             try {

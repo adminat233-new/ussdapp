@@ -207,11 +207,13 @@ function Get-SelectedPort {
 }
 
 # ------------------------- Load config -------------------------
+$savedPort = $null
 if (Test-Path $configFile) {
     try {
         $cfg = Get-Content $configFile -Raw | ConvertFrom-Json
         if ($cfg.mifi_ip)  { $TxtMifiIp.Text = $cfg.mifi_ip }
         if ($cfg.baud)     { $ComboBaud.SelectedItem.Content = $cfg.baud }
+        if ($cfg.com_port) { $savedPort = [string]$cfg.com_port }
     } catch {}
 }
 
@@ -232,7 +234,16 @@ function Refresh-Ports {
         $ComboPort.Items.Add("$p")
     }
     if ($ComboPort.Items.Count -gt 0) {
-        $ComboPort.SelectedIndex = 0
+        # Restore the port the user chose, not whichever port Windows enumerated
+        # first. A missing port stays unselected; it is not silently replaced.
+        $match = $null
+        if ($savedPort) {
+            foreach ($item in $ComboPort.Items) {
+                if ([string]$item -eq $savedPort) { $match = $item; break }
+            }
+        }
+        if ($null -ne $match) { $ComboPort.SelectedItem = $match }
+        else { $ComboPort.SelectedIndex = 0 }
         Log "Found $($ComboPort.Items.Count) COM port(s): $($ports -join ', ')" "#888"
     } else {
         Log "No COM ports found. Plug in MiFi via USB." "#FF5252"
@@ -377,11 +388,14 @@ $BtnMenu.Add_Click({ $TxtCode.Text = "*135#" })
 $BtnClear.Add_Click({ $TxtOutput.Clear() })
 
 $BtnSaveConfig.Add_Click({
+    $selectedPort = Get-SelectedPort
+    if (-not $selectedPort) { $selectedPort = $savedPort }
     @{
         mifi_ip = $TxtMifiIp.Text
-        com_port = Get-SelectedPort
+        com_port = $selectedPort
         baud = (Get-BaudRate).ToString()
     } | ConvertTo-Json | Set-Content $configFile
+    $savedPort = $selectedPort
     Log "Config saved to $configFile" "#00C853"
 })
 

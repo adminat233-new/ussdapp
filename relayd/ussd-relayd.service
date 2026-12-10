@@ -1,0 +1,21 @@
+[Unit]
+Description=USSD Manager Pro headless relay server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ussdrelay
+Group=ussdrelay
+Environment=USSD_RELAY_TLS_PFX_PASSWORD=
+ExecStart=/usr/bin/mono /opt/ussd-relayd/ussd-relayd.exe --home=/var/lib/ussd-relay --verbose
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+ReadWritePaths=/var/lib/ussd-relay
+
+[Install]
+WantedBy=multi-user.target

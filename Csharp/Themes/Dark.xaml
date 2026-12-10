@@ -62,4 +62,13 @@
   <SolidColorBrush x:Key="VideoHeaderBg"  Color="#0F1524"/>
   <SolidColorBrush x:Key="VideoDockBg"    Color="#1E293B"/>
 
+  <!-- Press wash: on dark surfaces a press LIFTS (light wash) instead of
+       darkening, so the feedback stays visible either way. -->
+  <SolidColorBrush x:Key="PressWash" Color="#FFFFFF"/>
+
+  <!-- Elevation. Theme.Apply copies these onto the shared instances on
+       every switch; these are the DARK values (deeper, pure black). -->
+  <DropShadowEffect x:Key="CardShadow"  Color="#000000" BlurRadius="20" Direction="270" Opacity="0.55" ShadowDepth="4"/>
+  <DropShadowEffect x:Key="FloatShadow" Color="#000000" BlurRadius="32" Direction="270" Opacity="0.65" ShadowDepth="10"/>
+
 </ResourceDictionary>

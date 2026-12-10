@@ -106,9 +106,38 @@ namespace UssdApp
 
         // ── Public API ───────────────────────────────────────────────────
 
+        private static string ScopeKey(string from, string command)
+        {
+            return (string.IsNullOrEmpty(from) ? "unknown" : from) +
+                   "\u001f" + (command ?? "");
+        }
+
         /// <summary>Queue a command from a remote peer. Returns the request ID.</summary>
         public string Request(string from, string command, string arg)
         {
+            bool autoApproved;
+            return Request(from, command, arg, true, out autoApproved, "");
+        }
+
+        /// <summary>
+        /// Queue a command. allowAutoApprove=false is used by dangerous MCP tools:
+        /// their manifest flag must not be satisfied by a prior approval of the
+        /// ordinary RC command with the same name.
+        /// </summary>
+        public string Request(string from, string command, string arg, bool allowAutoApprove)
+        {
+            bool autoApproved;
+            return Request(from, command, arg, allowAutoApprove, out autoApproved, "");
+        }
+
+        /// <summary>
+        /// Full form. autoApproved tells the caller whether it was allowed to run
+        /// immediately; resultTag correlates an async terminal notification.
+        /// </summary>
+        public string Request(string from, string command, string arg, bool allowAutoApprove,
+                              out bool autoApproved, string resultTag)
+        {
+            autoApproved = false;
             if (_revoked) return null;
 
             string rateReason;
@@ -129,15 +158,23 @@ namespace UssdApp
             var req = new PermissionRequest
             {
                 Id = id, From = from, Command = command, Arg = arg,
-                RequestedAt = DateTime.Now
+                RequestedAt = DateTime.Now,
+                ResultTag = resultTag ?? ""
             };
 
-            // If the user previously approved "always allow" for this command, run it immediately.
-            if (_alwaysAllow.Contains(command))
+            // "Always allow" is a grant from one peer for one command, not a
+            // global grant for everybody who can later send the same command.
+            if (allowAutoApprove)
             {
-                Audit("AUTO-APPROVED (always-allow): " + Fmt(req));
-                ExecuteNow(req);
-                return id;
+                bool alreadyAllowed;
+                lock (_lock) alreadyAllowed = _alwaysAllow.Contains(ScopeKey(req.From, req.Command));
+                if (alreadyAllowed)
+                {
+                    Audit("AUTO-APPROVED (always-allow): " + Fmt(req));
+                    autoApproved = true;
+                    ExecuteNow(req);
+                    return id;
+                }
             }
 
             lock (_lock) _pending.Enqueue(req);
@@ -154,7 +191,7 @@ namespace UssdApp
             if (_revoked) return;
             PermissionRequest req = Dequeue(requestId);
             if (req == null) return;
-            if (alwaysAllow) lock (_lock) _alwaysAllow.Add(req.Command);
+            if (alwaysAllow) lock (_lock) _alwaysAllow.Add(ScopeKey(req.From, req.Command));
 
             // Successful approval resets denial counts for this peer
             lock (_lock)
@@ -163,7 +200,7 @@ namespace UssdApp
                     _denialCounts[req.From] = 0;
             }
 
-            Audit("APPROVED" + (alwaysAllow ? " (always)" : "") + ": " + Fmt(req));
+            Audit("APPROVED" + (alwaysAllow ? " (always for this peer and command)" : "") + ": " + Fmt(req));
             ExecuteNow(req);
         }
 
@@ -225,6 +262,11 @@ namespace UssdApp
                    string.Equals(cmd, "format",StringComparison.OrdinalIgnoreCase);
         }
 
+        private static string StatusOrError(string status)
+        {
+            return string.IsNullOrEmpty(status) ? "ERROR: handler returned no status" : status;
+        }
+
         private void ExecuteNow(PermissionRequest req)
         {
             Thread t = new Thread((ThreadStart)delegate
@@ -260,18 +302,19 @@ namespace UssdApp
                     return ReadFileSafe(arg);
 
                 case "runussd":
-                    // Caller wires RunUssdRequested to execute via VoipService
+                    // The UI only prepares the code in the USSD tab; it does not
+                    // send anything to the carrier until the user presses SEND.
                     var hu = RunUssdRequested;
-                    if (hu != null) hu(arg);
-                    return "USSD queued: " + arg;
+                    if (hu == null) return "ERROR: USSD handler unavailable";
+                    return StatusOrError(hu(arg));
 
                 case "sendsms":
                     // Format: "number|body"
                     int bar = (arg ?? "").IndexOf('|');
                     if (bar < 0) return "ERROR: arg must be number|body";
                     var hms = SendSmsRequested;
-                    if (hms != null) hms(arg.Substring(0, bar), arg.Substring(bar + 1));
-                    return "SMS queued to " + arg.Substring(0, bar);
+                    if (hms == null) return "ERROR: SMS handler unavailable";
+                    return StatusOrError(hms(arg.Substring(0, bar), arg.Substring(bar + 1)));
 
                 case "ping":
                     return "PONG " + DateTime.Now.ToString("HH:mm:ss");
@@ -333,8 +376,8 @@ namespace UssdApp
                     int chatBar = (arg ?? "").IndexOf('|');
                     if (chatBar < 0) return "ERROR: arg must be number|message";
                     var hchat = SendChatRequested;
-                    if (hchat != null) hchat(arg.Substring(0, chatBar), arg.Substring(chatBar + 1));
-                    return "Chat queued to " + arg.Substring(0, chatBar);
+                    if (hchat == null) return "ERROR: chat handler unavailable";
+                    return StatusOrError(hchat(arg.Substring(0, chatBar), arg.Substring(chatBar + 1)));
 
                 case "derp_status":
                 case "mesh":
@@ -347,15 +390,15 @@ namespace UssdApp
 
         // These callbacks let the UI wire actual actions without RemoteControl
         // knowing about the modem or VoipService directly.
-        public event Action<string> RunUssdRequested;    // ussd code
-        public event Action<string, string> SendSmsRequested;  // number, body
+        public event Func<string, string> RunUssdRequested;    // ussd code -> status
+        public event Func<string, string, string> SendSmsRequested;  // number, body -> status
         public event Action OpenLaptopTrackerRequested;
         public event Action OpenCallsCompanionRequested;
         public event Action<string, bool> StartCallRequested;  // number, video
         public event Action AnswerCallRequested;
         public event Action RejectCallRequested;
         public event Action EndCallRequested;
-        public event Action<string, string> SendChatRequested; // number, message
+        public event Func<string, string, string> SendChatRequested; // number, message -> status
 
         // ── Commands ─────────────────────────────────────────────────────
 
@@ -522,7 +565,7 @@ namespace UssdApp
         private static string Fmt(PermissionRequest r)
         {
             return string.Format("id={0} from={1} cmd={2} arg={3}", r.Id, r.From, r.Command,
-                r.Arg != null && r.Arg.Length > 60 ? r.Arg.Substring(0, 60) + "…" : r.Arg);
+                r.Arg != null && r.Arg.Length > 60 ? r.Arg.Substring(0, 60) + "..." : r.Arg);
         }
     }
 
@@ -534,5 +577,9 @@ namespace UssdApp
         public string Command;
         public string Arg;
         public DateTime RequestedAt;
+        // Empty for ordinary RC commands. "mcp" means the terminal result must
+        // be correlated to the JSON-RPC call, not sent as a second competing
+        // RCMD|<command> result.
+        public string ResultTag = "";
     }
 }

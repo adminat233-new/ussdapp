@@ -30,10 +30,19 @@ this path.
   the Windows 700-number call stack, and the iOS LiveKit stack. A Flutter peer
   can call another Flutter peer; Flutter-to-Windows and Flutter-to-iOS media
   interoperability is not claimed.
-* Real Windows microphone capture could not be verified on the build machine:
-  `waveInOpen` returned `mmresult 1` and the OS microphone consent registry
-  value was `Deny`. A synthetic `USSD_FAKE_MIC=1` hook exists only for harness
-  control and is not evidence of a working microphone.
+* Real Windows microphone capture was re-tested on this machine on 2026-11-27
+  after OS consent became `Allow`. A temporary `winmm`/`waveIn` probe using the
+  app's exact 16 kHz mono 16-bit format opened device 0 (`mmresult 0`) and
+  received 162 data buffers in 3 s with a non-zero peak sample of 123
+  (`diagnostics\media_capture_probe.log`). This proves the local OS capture
+  path, **not** app-to-peer audio or a human hearing both sides. The earlier
+  `mmresult 1` / `Deny` result no longer describes this machine. The synthetic
+  `USSD_FAKE_MIC=1` hook remains harness-only and is not evidence of a working
+  microphone.
+* Real camera capture was also checked locally on 2026-11-27: OpenCV 5.0.0
+  opened DirectShow camera indices 0 and 1, read a 640x480 frame from each, and
+  JPEG-encoded both. This proves local capture/encoding, **not** that video
+  crossed to a second laptop or that a human viewed it.
 
 ## Flutter/native host status
 
@@ -58,6 +67,24 @@ offline chat/missed-call queue. The Flutter chat screen currently sends plain
 `CHAT|` over `MSG` and does not claim offline mail delivery. Do not describe
 Flutter chat as end-to-end encrypted or store-and-forward until it uses the
 sealed protocol.
+
+## Local network and serial discovery
+
+* The Windows app derives its gateway from the active Windows IPv4 route, not
+  from a hardcoded router model. It also reports the local IP and hostname and
+  classifies COM ports from WMI captions as GPS/NMEA, cellular AT, PCB/USB-serial,
+  or radio. Virtual and VPN adapters are skipped where their names/descriptions
+  say so; route metrics are a hint, not proof of reachability.
+* Discovery is passive. It does not open a serial port, connect a modem, change
+  a route, probe a gateway until the user tests it, or enable the MiFi fallback.
+  AT-port probing is gated behind the explicit serial/auto-connect opt-in; a
+  fresh install classifies captions only. A typed gateway is stored separately
+  from the auto-detected one so either mode can be selected without losing the
+  other.
+* Detection finds candidates on any Windows install that exposes standard
+  interfaces and device captions. It is **not** evidence that every carrier,
+  NAT, hotspot, cable, or PCB works, and a generic USB-serial port is labelled a
+  PCB candidate rather than asserted to be one.
 
 ## Device telemetry
 

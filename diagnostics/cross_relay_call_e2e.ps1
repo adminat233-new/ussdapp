@@ -39,6 +39,7 @@ $outB = Join-Path $dirB 'relay_out.txt'
 $outY = Join-Path $dirY 'you_out.txt'
 $outY1 = Join-Path $dirY 'call_out.txt'
 $outP = Join-Path $dirP 'pal_out.txt'
+$outP2 = Join-Path $dirP 'pal_call_out.txt'
 $runLog = Join-Path $root 'diagnostics\xrelay_call_run.txt'
 try { Start-Transcript -Path $runLog -Force | Out-Null } catch { }
 
@@ -110,55 +111,103 @@ $env:USSD_TRACE = '1'
 
 # --- two relays, linked ------------------------------------------------------
 $ra = Start-Node $dirA @('--serve', "--port=$portA", "--home=$dirA", '--relay-policy=everyone',
-                         "--relay-peers=127.0.0.1:$portB", '--serve-timeout=240') $outA
+                         "--relay-peers=127.0.0.1:$portB", '--serve-timeout=480') $outA
 $rb = Start-Node $dirB @('--serve', "--port=$portB", "--home=$dirB", '--relay-policy=everyone',
-                         '--serve-timeout=240') $outB
-$upA = Wait-For $outA 'RELAY UP' 30
-$upB = Wait-For $outB 'RELAY UP' 30
+                         '--serve-timeout=480') $outB
+$upA = Wait-For $outA 'RELAY UP' 60
+$upB = Wait-For $outB 'RELAY UP' 60
 if (-not ($upA -and $upB)) {
   'FAIL: a relay never bound its port - every check below would pass on an empty log'
   Read-Text (Join-Path $dirA 'err.txt')
   Read-Text (Join-Path $dirB 'err.txt')
   Kill-Leftovers $base; try { Stop-Transcript | Out-Null } catch { }; exit 1
 }
-$linked = Wait-For $outA 'Link up' 30
-$linkedBack = Wait-For $outB 'Link up' 30
+$linked = Wait-For $outA 'Link up' 60
+$linkedBack = Wait-For $outB 'Link up' 60
 "the two relay processes linked: $linked / $linkedBack"
 
 # --- the friend, listening on relay B ---------------------------------------
 # Its window is longer than the caller's on purpose: the answerer prints its report
 # when its own watch ends, and killing it early throws away the half that matters.
 $p1 = Start-Node $dirP @("--home=$dirP", "--number=$palNum", "--relay=127.0.0.1:$portB",
-                         '--answer', '--relay-media', '--watch=80') $outP
-$palReady = Wait-For $outP ('registered as #' + $palNum) 40
+                         '--answer', '--relay-media', '--watch=480') $outP
+$palReady = Wait-For $outP ('registered as #' + $palNum) 120
 "friend registered on relay B: $palReady"
 
 # Relay A has to have learned about a number it has never seen. That is the directory
 # merge, and without it the caller cannot even look the friend up.
-$merged = Wait-For $outA 'remote_peers=[1-9]' 40
+$merged = Wait-For $outA 'remote_peers=[1-9]' 120
 "relay A knows a peer that lives on relay B: $merged"
 
 # --- the text first, because that is what people try first ------------------
 $y0 = Start-Node $dirY @("--home=$dirY", "--number=$youNum", "--relay=127.0.0.1:$portA",
                          "--send=$palNum|$canary", '--watch=12') $outY
-Wait-For $outP ('INBOUND chat from #' + $youNum) 40 | Out-Null
+Wait-For $outP ('INBOUND chat from #' + $youNum) 90 | Out-Null
 $textCrossed = (Read-Text $outP).IndexOf($canary) -ge 0
 "chat crossed the link: $textCrossed"
 # Let the sender's own process finish before the call starts: both register the same
 # number, and a second connection displaces the first. Dialling while the old session is
 # still on the wire would route the peer's ACCEPT to a socket that is about to close -
-# which looks exactly like a cross-relay call failing.
-$end = (Get-Date).AddSeconds(30)
+# which looks exactly like a cross-relay call failing. A cold start can keep --watch=12
+# alive past the old 30 s poll; when that happened the old socket's later exit removed
+# the number from relay A and the caller reported the peer offline while the answerer
+# still reported a verified call.
+$end = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $end -and -not $y0.HasExited) { Start-Sleep -Milliseconds 400 }
+if (-not $y0.HasExited) {
+  'diagnostic: chat sender had not exited; killing it before the call'
+  try { $y0.Kill(); $y0.WaitForExit(8000) | Out-Null } catch { }
+}
+Start-Sleep -Seconds 2
+
+# The chat-phase answerer has already spent its own 80 s watch on setup. One run
+# reached the dial after it had gone away: relay A had unregistered the number,
+# and the caller was told 'not connected' before a call could start. Give the
+# call its own fresh answerer instead of trusting a directory line from earlier.
+if ($null -ne $p1 -and -not $p1.HasExited) {
+  try { $p1.Kill(); $p1.WaitForExit(8000) | Out-Null } catch { }
+}
+Start-Sleep -Seconds 2
+$p2 = Start-Node $dirP @("--home=$dirP", "--number=$palNum", "--relay=127.0.0.1:$portB",
+                          '--answer', '--relay-media', '--watch=80') $outP2
+$palCallReady = Wait-For $outP2 ('registered as #' + $palNum) 120
+"fresh answerer registered for the call: $palCallReady"
+# The old remote_peers=1 line is still in the relay log, so wait for a NEW one
+# written after this answerer arrived rather than matching stale history.
+$mergeBaseLen = (Read-Text $outA).Length
+$mergedForCall = $false
+$endM = (Get-Date).AddSeconds(120)
+while ((Get-Date) -lt $endM) {
+  $ta = Read-Text $outA
+  $tailA = if ($ta.Length -gt $mergeBaseLen) { $ta.Substring($mergeBaseLen) } else { '' }
+  if ($tailA -match 'remote_peers=[1-9]') { $mergedForCall = $true; break }
+  Start-Sleep -Milliseconds 300
+}
+"your relay sees the fresh answerer across the link: $mergedForCall"
+$palReady = $palReady -and $palCallReady
+$merged = $merged -and $mergedForCall
+if (-not ($palCallReady -and $mergedForCall)) {
+  'FAIL: fresh answerer was not visible before the dial; refusing to test an offline peer'
+  'diagnostic: fresh answerer tail:'
+  Get-Content -LiteralPath $outP2 -Tail 20 -ErrorAction SilentlyContinue
+  Kill-Leftovers $base
+  try { Stop-Transcript | Out-Null } catch { }
+  exit 1
+}
 
 # --- and the call, with the media forced onto the relay route ---------------
 $y1 = Start-Node $dirY @("--home=$dirY", "--number=$youNum", "--relay=127.0.0.1:$portA",
                          "--call=$palNum", '--relay-media', '--watch=40') $outY1
-$youReported = Wait-For $outY1 'CALL RESULT=' 70
+# A cold profile can spend >30 s before Main() even starts, so the 40 s call
+# window can finish after a 70 s poll started at process launch. One run had a
+# complete, passing CALL RESULT on disk that the harness read too early and
+# then reported as '<no CALL RESULT line>'. Wait for the actual verdict line.
+$youReported = Wait-For $outY1 'CALL RESULT=' 180
 Start-Sleep -Seconds 2
-$palReported = Wait-For $outP 'CALL RESULT=' 60
+$palReported = Wait-For $outP2 'CALL RESULT=' 180
 $youTxt = Read-Text $outY1
-$palTxt = Read-Text $outP
+$palTxt = Read-Text $outP2
+if (-not $youReported) { 'your side never reported the call; tail:'; ($youTxt -split "`n" | Select-Object -Last 10) }
 if (-not $palReported) { 'friend side never reported the call; tail:'; ($palTxt -split "`n" | Select-Object -Last 10) }
 
 # Give the relays one more status beat after the call, so the counters written during
@@ -178,7 +227,7 @@ $tokDelB = Max-Field $txtB 'mtok_del'
 "counters  relayA fwd=$fwdA del=$delA mtok_fwd=$tokA mtok_del=$tokDelA   relayB fwd=$fwdB del=$delB mtok_fwd=$tokB mtok_del=$tokDelB"
 
 $safeY = SafetyOf $outY1
-$safeP = SafetyOf $outP
+$safeP = SafetyOf $outP2
 
 $checks = @()
 $checks += @{ n = 'two relay processes negotiated a link'; ok = ($linked -and $linkedBack); d = '' }

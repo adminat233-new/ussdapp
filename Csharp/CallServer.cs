@@ -260,6 +260,15 @@ namespace UssdApp
             return "off";
         }
 
+        // Force mode refuses to leak a layered line as clear text. The END
+        // fallback in TryOnionLine is the one path where that could happen, so
+        // the decision lives here and is directly testable. Unknown spellings
+        // normalise to "off" and are allowed, exactly as they are for routing.
+        public static bool OnionFallbackAllowed(string relayOnion)
+        {
+            return NormalizeOnion(relayOnion) != "force";
+        }
+
         public long OnionBuilt;        // circuits this relay started
         public long OnionCarried;      // layers this relay opened for someone else
         public long OnionRefused;      // layers that did not open, or had no route
@@ -2223,7 +2232,7 @@ namespace UssdApp
                         {
                             Conn cur;
                             if (_byNumber.TryGetValue(num, out cur) && cur != null &&
-                                cur.Token != p[2] && cur.Tcp != tc)
+                                cur.Token != tok && cur.Tcp != tc)
                             {
                                 // claimed by a different token (same token = reconnect, replace)
                                 conflict = true;
@@ -2234,7 +2243,7 @@ namespace UssdApp
                                 conn = new Conn
                                 {
                                     Number = num,
-                                    Token = p[2],
+                                    Token = tok,
                                     Machine = mach,
                                     Ip = ((IPEndPoint)tc.Client.RemoteEndPoint).Address.ToString(),
                                     Tcp = tc,
@@ -2976,7 +2985,9 @@ namespace UssdApp
 
         void DeleteMailFile(string id)
         {
-            if (string.IsNullOrEmpty(id)) return;
+            // Defence in depth: every caller is supposed to check the id from
+            // the wire, but a file delete must never trust one on its own.
+            if (!IsMailId(id)) return;
             try { File.Delete(Path.Combine(MailDir, id + ".mail")); } catch { }
         }
 
@@ -2984,6 +2995,24 @@ namespace UssdApp
         {
             return DateTime.Now.Ticks.ToString("x") +
                    Guid.NewGuid().ToString("N").Substring(0, 6);
+        }
+
+        // A mail id is also a file name: MDROP/MRCVD carry it verbatim, and a
+        // hostile link used to be able to delete an arbitrary .mail file by
+        // naming "../..." or a path in MDROP. Generated ids are hex ticks plus
+        // six hex characters, so accept only a bounded run of hex digits.
+        // Public so the negative test can assert the boundary directly.
+        public static bool IsMailId(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            if (id.Length < 8 || id.Length > 40) return false;
+            foreach (char c in id)
+            {
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                           (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+            return true;
         }
 
         public int QueuedMailCount
@@ -3050,7 +3079,9 @@ namespace UssdApp
         // Remove one message from the index and the disk, whatever it was keyed by.
         bool TakeMailById(string id)
         {
-            if (string.IsNullOrEmpty(id)) return false;
+            // A hostile MDROP id must not even enter the index lookup: the
+            // check here is the second gate after TryMailLine.
+            if (!IsMailId(id)) return false;
             Mail found = null;
             lock (_queueLock)
             {
@@ -3108,7 +3139,7 @@ namespace UssdApp
         // "reachable later" and "readable by whoever happens to hold a copy".
         public static bool MailCarriable(string line)
         {
-            if (!line.StartsWith("MSG|", StringComparison.Ordinal)) return false;
+            if (string.IsNullOrEmpty(line) || !line.StartsWith("MSG|", StringComparison.Ordinal)) return false;
             string[] p = line.Split(new char[] { '|' }, 4);
             if (p.Length < 4) return false;
             // Either sealing works: a session key from a live exchange, or the
@@ -3116,6 +3147,24 @@ namespace UssdApp
             // leave this relay, because nothing else is private.
             return p[3].StartsWith("ECHAT|", StringComparison.Ordinal) ||
                    p[3].StartsWith(OfflineSeal.Verb + "|", StringComparison.Ordinal);
+        }
+
+        // MailCarriable checks only the sealed payload. A link also has to pass
+        // a well-formed MSG envelope whose 'to' agrees with the MRCVD header:
+        // otherwise "MSG|to|from|CHAT|plain text" is accepted as carried mail
+        // and stored or delivered without ever having been sealed. The wire
+        // form is MSG|<to>|<from>|<payload>, with pipes inside the payload kept
+        // in the fourth field by the four-way split.
+        public static bool CarriedMailValid(string line, string expectedTo)
+        {
+            if (!MailCarriable(line)) return false;
+            string[] p = line.Split(new char[] { '|' }, 4);
+            if (p.Length < 4) return false;
+            string to = p[1].Trim();
+            if (to.Length == 0 || p[2].Trim().Length == 0) return false;
+            if (!RegexIsNumber(to)) return false;
+            if (!string.IsNullOrEmpty(expectedTo) && to != expectedTo.Trim()) return false;
+            return true;
         }
 
         // ── Published identity keys (the offline-sealing directory) ─────────
@@ -3337,7 +3386,9 @@ namespace UssdApp
                 // notice that is forwarded unconditionally is a loop with good
                 // intentions.
                 string id = p[1].Trim();
-                if (id.Length == 0) return true;
+                // The id is used as a file name and forwarded to other links.
+                // Refuse a path or any other spelling before either happens.
+                if (!IsMailId(id)) return true;
                 int hops = 0;
                 if (p.Length >= 3) int.TryParse(p[2], NumberStyles.None, CultureInfo.InvariantCulture, out hops);
                 TakeMailById(id);
@@ -3361,6 +3412,9 @@ namespace UssdApp
             {
                 Mail m = new Mail();
                 m.Id = p[1].Trim();
+                // Same rule as MDROP: the id becomes a file name if we store
+                // this, so a link cannot choose one outside the mail folder.
+                if (!IsMailId(m.Id)) return true;
                 long exp; int hops;
                 if (!long.TryParse(p[2], NumberStyles.None, CultureInfo.InvariantCulture, out exp)) return true;
                 int.TryParse(p[4], NumberStyles.None, CultureInfo.InvariantCulture, out hops);
@@ -3370,7 +3424,7 @@ namespace UssdApp
                 m.Line = p[5];
                 string[] ip = m.Line.Split(new char[] { '|' }, 4);
                 m.From = ip.Length >= 3 ? ip[2] : "";
-                if (!RegexIsNumber(m.To) || !m.Line.StartsWith("MSG|", StringComparison.Ordinal)) return true;
+                if (!RegexIsNumber(m.To) || !CarriedMailValid(m.Line, m.To)) return true;
                 if (!m.Live) return true;                     // expired in transit
                 // Already handed to this recipient: decline the copy and tell the
                 // holder it is finished, which is how a duplicate stops at the first
@@ -4149,9 +4203,17 @@ namespace UssdApp
                     return true;
                 }
                 // The directory said this number was here and it is not: it went
-                // offline mid-flight. Losing the message is worse than the small
-                // leak of handing it to whatever relay claims it now, but the
-                // leak is worth saying out loud.
+                // offline mid-flight. Normally losing the message is worse than
+                // the small leak of handing it to whatever relay claims it now,
+                // but the leak is worth saying out loud. In force mode the
+                // operator chose the opposite trade: drop it here rather than
+                // put the body on the wire without a layer.
+                if (!OnionFallbackAllowed(RelayOnion))
+                {
+                    Emit("ONION endpoint #" + h.Dest + " is not registered here; force mode refuses the cleartext fallback, so the message was dropped");
+                    Interlocked.Increment(ref OnionRefused);
+                    return true;
+                }
                 Emit("ONION endpoint #" + h.Dest + " is not registered here; falling back to a routed forward, which the next hop can read");
                 Route(conn, h.Dest, h.Body, OnionMaxHops - 1);
                 Interlocked.Increment(ref OnionRefused);
@@ -4272,6 +4334,28 @@ namespace UssdApp
     public sealed class RelayClient : IDisposable
     {
         public string Address = "";            // host:port
+        // Client-side TLS requirement (--require-relay-tls / require_relay_tls).
+        // This is NOT the server-hosting relay_tls setting: it decides whether
+        // this client may open a socket at all. Off unless the operator opts in.
+        public bool RequireTls = false;
+
+        // The gate Start() applies before touching an address. Keeping it a
+        // pure static also lets a caller reject a cleartext seed or MiFi relay
+        // before a probe is even constructed. No scheme rewriting here: the
+        // address is only inspected, and RunLoop still handles tls:// / ssl://.
+        public static bool TlsAllowed(string address, bool requireTls)
+        {
+            if (!requireTls) return true;
+            if (address == null) return false;
+            return address.StartsWith("tls://", StringComparison.OrdinalIgnoreCase) ||
+                   address.StartsWith("ssl://", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // When a MiFi/Wi-Fi fallback is active the relay socket is bound to this
+        // local IPv4 address first, so the traffic leaves through that interface
+        // instead of whatever route Windows would choose on its own. Empty keeps
+        // the original behaviour. Set before Start().
+        public string LocalBindAddress = "";
         public string Number = "";
         public string Token = "";
         public string Machine = Environment.MachineName;
@@ -4401,6 +4485,16 @@ namespace UssdApp
 
         public void Start(string address, string number, string token)
         {
+            // Fail before the thread, the socket and especially the REG: a
+            // client that promised TLS must never introduce itself to a
+            // cleartext relay. The address is left untouched on refusal.
+            if (!TlsAllowed(address, RequireTls))
+            {
+                Emit("Relay: TLS is required (--require-relay-tls / require_relay_tls), so " +
+                     (address ?? "(no address)") + " was refused. Use tls://host:port or" +
+                     " ssl://host:port; no socket was opened and nothing was registered.");
+                return;
+            }
             Address = address;
             if (Address != null && Address.StartsWith("tls://", StringComparison.OrdinalIgnoreCase))
             {
@@ -4453,7 +4547,21 @@ namespace UssdApp
                     if (!CallServer.TryParseRelayEndpoint(Address, out host, out port, out endpointTls))
                         throw new FormatException("invalid relay endpoint");
                     if (endpointTls) UseTls = true;
-                    TcpClient tc = new TcpClient();
+                    TcpClient tc = new TcpClient(AddressFamily.InterNetwork);
+                    if (!string.IsNullOrEmpty(LocalBindAddress))
+                    {
+                        IPAddress local;
+                        if (!IPAddress.TryParse(LocalBindAddress, out local) ||
+                            local.AddressFamily != AddressFamily.InterNetwork)
+                        {
+                            tc.Close();
+                            throw new FormatException("invalid MiFi local bind address");
+                        }
+                        // Explicit bind before BeginConnect: the socket then has
+                        // to leave through the MiFi NIC. Do NOT dispose tc here;
+                        // it owns the underlying socket that Bind() just touched.
+                        tc.Client.Bind(new IPEndPoint(local, 0));
+                    }
                     IAsyncResult ar = tc.BeginConnect(host, port, null, null);
                     if (!ar.AsyncWaitHandle.WaitOne(5000, false)) { tc.Close(); throw new Exception("connect timeout"); }
                     tc.EndConnect(ar);

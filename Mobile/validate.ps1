@@ -143,7 +143,7 @@ if ($androidActivity -notmatch "Device pairing" -or
     throw "One-time consent-based location sharing is incomplete or requests background access"
 }
 if ($androidActivity -notmatch 'trackerUrlInput = EditText' -or
-    $androidActivity -notmatch 'DEFAULT_TRACKER_SERVICE_URL = "https://laptop-tracker-1\.onrender\.com"' -or
+    $androidActivity -notmatch 'DEFAULT_TRACKER_SERVICE_URL = "https://laptop-tracker-k9vi\.onrender\.com"' -or
     $androidActivity -notmatch 'addTrackerButton\(trackerPanel, "Generate pairing code"\)' -or
     $androidActivity -notmatch 'addTrackerButton\(trackerPanel, "Verify pairing"\)' -or
     $androidActivity -notmatch 'trackerRevokeTargetInput = EditText' -or
@@ -151,7 +151,7 @@ if ($androidActivity -notmatch 'trackerUrlInput = EditText' -or
     $androidActivity -notmatch 'Disconnect paired device\?' -or
     $androidActivity -notmatch 'locationButton = Button' -or
     $androidActivity -notmatch 'setOnClickListener \{ requestLocationCheckin\(\) \}' -or
-    $iosApp -notmatch 'tracker\.server.*https://laptop-tracker-1\.onrender\.com' -or
+    $iosApp -notmatch 'tracker\.server.*https://laptop-tracker-k9vi\.onrender\.com' -or
     $iosApp -notmatch 'case revoke = "Disconnect paired device"' -or
     $iosApp -notmatch 'run\(\.revoke\)') {
     throw "Android native tracker actions are not connected to the Device Tracking panel"

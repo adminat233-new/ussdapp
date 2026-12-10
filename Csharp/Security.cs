@@ -901,6 +901,12 @@ namespace UssdApp
     public static class OfflineSeal
     {
         public const string Verb = "ECHATK";
+        // A stored message is kept for MailTtl (7 days) on the relay. One more
+        // day absorbs clock skew and an old-but-stored copy arriving late; a
+        // day of future skew absorbs a sender whose clock ran fast. Public so
+        // the negative test can craft a line outside the window exactly.
+        public const long MaxAgeTicks = 8L * TimeSpan.TicksPerDay;
+        public const long MaxFutureTicks = 1L * TimeSpan.TicksPerDay;
 
         public sealed class Opened
         {
@@ -950,6 +956,12 @@ namespace UssdApp
             if (f.Length < 4) return null;
             long ticks;
             if (!long.TryParse(f[2], NumberStyles.None, CultureInfo.InvariantCulture, out ticks)) return null;
+            // The signature is old but still valid: without a time window a
+            // captured line could be replayed forever. Check after parsing but
+            // before handing back an Opened object, so a stale message cannot
+            // be treated as newly delivered.
+            long now = DateTime.Now.Ticks;
+            if (ticks <= 0 || ticks < now - MaxAgeTicks || ticks > now + MaxFutureTicks) return null;
             Opened o = new Opened();
             o.From = f[0]; o.To = f[1]; o.Ticks = ticks; o.Text = f[3]; o.SenderPub = senderPubB64;
             // Both numbers are inside the signed ciphertext, so a relay that rewrote

@@ -85,6 +85,16 @@ namespace UssdApp
         public string    Signature = "";   // base64 RSA signature (advisory)
         public int       HopCount;         // gossip hop count (0 = direct)
         public string    Number    = "";   // app number, if the peer shared it
+        // Optional, self-describing: `pub=<base64 identity key>`. Lets a peer
+        // seal a mesh layer to this node. Advisory today (see header note);
+        // never shifts the fixed v2 field positions above. (WiFi mesh hop.)
+        public string    PublicKeyB64 = "";
+        // Optional, self-describing: `mport=<udp port>`. The WiFi-mesh hop port
+        // this node listens on. 0 = the default (WifiMesh.MeshPort). Carried the
+        // same way as `pub=` so two instances on one PC - or a node behind a
+        // forward - can be reached at the port it actually bound. Never shifts
+        // a fixed v2 field position.
+        public int       MeshPort = 0;
     }
 
     public static class Tnsrl
@@ -104,10 +114,12 @@ namespace UssdApp
             string name, IPAddress privateAddress, int mediaPort,
             IPAddress publicAddress = null, int publicPort = 0,
             string macHex = "", string dnsName = "",
-            string signature = "", string number = "")
+            string signature = "", string number = "",
+            string pubB64 = "", int meshPort = 0)
         {
             if (privateAddress == null) return "";
             if (mediaPort < 1 || mediaPort > 65535) mediaPort = PreferredMediaPort;
+            if (meshPort < 0 || meshPort > 65535) meshPort = 0;
             string b64name = Convert.ToBase64String(Encoding.UTF8.GetBytes(
                 SafeField(name ?? "")));
             string pubIp   = publicAddress != null ? publicAddress.ToString() : "";
@@ -119,14 +131,16 @@ namespace UssdApp
             return "USSDTNSRL|" + Version + "|" + b64name + "|" +
                    privateAddress + "|" + mediaPort + "|" + netType + "|" +
                    pubIp + "|" + publicPort + "|" + mac + "|" + dns + "|" +
-                   num + "|" + sig;
+                   num + "|" + sig +
+                   (string.IsNullOrEmpty(pubB64) ? "" : "|pub=" + SafeField(pubB64)) +
+                   (meshPort > 0 ? "|mport=" + meshPort : "");
         }
 
         // Build from local device info — the most common call site.
         public static string BuildLocalAnnouncement(
             string appNumber, string displayName,
             IPAddress publicIp, int publicPort,
-            Identity identity)
+            Identity identity, int meshPort = 0)
         {
             IPAddress local = GetLocalPrivateIp();
             if (local == null) return "";
@@ -149,7 +163,8 @@ namespace UssdApp
             }
             return BuildAnnouncement(
                 displayName, local, PreferredMediaPort,
-                publicIp, publicPort, mac, dns, sig, appNumber);
+                publicIp, publicPort, mac, dns, sig, appNumber,
+                identity != null ? identity.PublicBase64 : "", meshPort);
         }
 
         // ── Wire parser ───────────────────────────────────────────────────
@@ -199,6 +214,19 @@ namespace UssdApp
                 route.DnsName   = p[9];
                 route.Number    = p.Length > 10 ? p[10] : "";
                 route.Signature = p.Length > 11 ? p[11] : "";
+                // self-describing optional trailing field(s); never shifts fixed slots
+                for (int i = 12; i < p.Length; i++)
+                {
+                    string f = p[i];
+                    if (f != null && f.StartsWith("pub=", StringComparison.Ordinal))
+                        route.PublicKeyB64 = f.Substring(4);
+                    else if (f != null && f.StartsWith("mport=", StringComparison.Ordinal))
+                    {
+                        int mp;
+                        if (int.TryParse(f.Substring(6), out mp) && mp > 0 && mp < 65536)
+                            route.MeshPort = mp;
+                    }
+                }
             }
             return true;
         }
@@ -543,7 +571,8 @@ namespace UssdApp
                 string ann = Tnsrl.BuildAnnouncement(
                     r.Name, r.Address, r.MediaPort,
                     r.PublicAddress, r.PublicPort,
-                    r.MacHex, r.DnsName, r.Signature, r.Number);
+                    r.MacHex, r.DnsName, r.Signature, r.Number, r.PublicKeyB64,
+                    r.MeshPort);
                 if (!string.IsNullOrEmpty(ann))
                     lines.Add(Tnsrl.WrapForGossip(ann, r.HopCount + 1));
             }

@@ -150,6 +150,12 @@ static class ConfMixerTest
         VerifyStickerSync();
         VerifyTranscription();
         VerifyEgress();
+        VerifyAirtimeGuard();
+        VerifyWifiMode();
+        VerifyWifiMesh();
+        VerifyWifiMeshNode();
+        VerifyTransportFailover();
+        VerifyDropTransport();
         VerifyFederation();
         VerifyMeshGossip();
         VerifyCrossRelayRoom();
@@ -273,11 +279,417 @@ static class ConfMixerTest
             CallRouter.CellularUsable(true, true, true, false, -999));
     }
 
+    // ── Airtime guard ───────────────────────────────────────────────────
+    // The money side of "free first": a daily SIM budget that the router
+    // honours, while the free mesh paths stay reachable no matter what the
+    // budget says. State lives in its own file, so these checks point it
+    // at a temp folder and put it back afterwards.
+    static void VerifyAirtimeGuard()
+    {
+        Console.WriteLine("  airtime guard");
+        string keep = AirtimeGuard.StateDir;
+        string dir = Path.Combine(ScratchDir(), "guard");
+        try
+        {
+            TryDeleteDir(dir);
+            Directory.CreateDirectory(dir);
+            AirtimeGuard.StateDir = dir;
+            AirtimeGuard.Reload();
+
+            Check("a fresh guard is off and has spent nothing",
+                !AirtimeGuard.Enabled && AirtimeGuard.SpentToday == 0, AirtimeGuard.StatusLine());
+            Check("a fresh guard has nothing to meter", !AirtimeGuard.ShouldMeter());
+            Check("the off state says mesh stays free",
+                AirtimeGuard.StatusLine().Contains("always free"), AirtimeGuard.StatusLine());
+            string why;
+            Check("an off guard never blocks the SIM", AirtimeGuard.CellularAllowed(out why), why);
+
+            AirtimeGuard.Configure(true, 5.0, 0.10);
+            Check("the guard persists to its own file", File.Exists(AirtimeGuard.StatePath), AirtimeGuard.StatePath);
+            AirtimeGuard.Reload();
+            Check("settings survive a reload",
+                AirtimeGuard.Enabled && AirtimeGuard.DailyLimit == 5.0 && AirtimeGuard.RatePerMinute == 0.10,
+                AirtimeGuard.StatusLine());
+            Check("an enabled guard meters", AirtimeGuard.ShouldMeter());
+            Check("under the cap the SIM may dial", AirtimeGuard.CellularAllowed(out why), why);
+
+            // 49 minutes at 0.10 = 4.90 spent; the next minute would cost
+            // 0.10 more and land exactly on the 5.00 cap, which is still
+            // inside it.
+            AirtimeGuard.RecordCellular(49);
+            Check("the call was priced against the budget",
+                Math.Abs(AirtimeGuard.SpentToday - 4.9) < 0.0001, AirtimeGuard.SpentToday.ToString());
+            Check("one minute left on the cap still allows a dial",
+                AirtimeGuard.CellularAllowed(out why), why);
+
+            // 30 seconds more pushes the next minute over the cap.
+            AirtimeGuard.RecordCellular(0.5);
+            Check("cap reached blocks the SIM", !AirtimeGuard.CellularAllowed(out why), why);
+            Check("...the refusal names the cap", why.Contains("cap of 5.00"), why);
+            Check("...and the status line shows the spend",
+                AirtimeGuard.StatusLine().Contains("5.00"), AirtimeGuard.StatusLine());
+
+            // The block reaches the router, and only the paid path.
+            EgressRequest paid = new EgressRequest
+            {
+                Number = "+233240000001", ModemOpen = true, SimPresent = true, SimReady = true,
+                NetworkRegistered = true, Rssi = 18, PaidBlocked = true,
+                PaidWhy = "Airtime guard: today's cap of 5.00 is used up."
+            };
+            EgressDecision dp = CallRouter.Decide(paid);
+            Check("a blocked SIM is not dialled", dp.Path != EgressPath.Cellular, dp.Why);
+            Check("...the guard's words reach the user", dp.Why.Contains("cap of 5.00"), dp.Why);
+            Check("...and the fix names the cap and the mesh",
+                dp.Fix.Contains("cap") && dp.Fix.Contains("mesh"), dp.Fix);
+
+            paid.Pref = TransportPref.PreferCellular;
+            Check("even a forced cellular dial obeys the cap",
+                CallRouter.Decide(paid).Path != EgressPath.Cellular);
+
+            // The vision test: a spent budget must never touch free paths.
+            EgressRequest freeMesh = new EgressRequest
+            {
+                Number = "+233240000001", PeerOnMesh = true, RelayReady = true, PaidBlocked = true,
+                ModemOpen = true, SimPresent = true, SimReady = true, NetworkRegistered = true, Rssi = 18
+            };
+            Check("the free mesh path ignores the cap - free stays free",
+                CallRouter.Decide(freeMesh).Path == EgressPath.AppMesh);
+
+            EgressRequest appNum = new EgressRequest
+            { Number = "7001111111", AppNumber = true, RelayReady = true, PaidBlocked = true };
+            Check("an app number ignores the cap too",
+                CallRouter.Decide(appNum).Path == EgressPath.AppMesh);
+
+            // A day rollover re-opens the budget.
+            File.WriteAllText(AirtimeGuard.StatePath,
+                "enabled=1\r\nlimit=5\r\nrate=0.1\r\nday=2000-01-01\r\nspent=4.95\r\n");
+            AirtimeGuard.Reload();
+            Check("yesterday's spend does not block today",
+                AirtimeGuard.CellularAllowed(out why), why);
+            Check("...and the spend resets with the day",
+                AirtimeGuard.SpentToday == 0, AirtimeGuard.SpentToday.ToString());
+
+            // No rate means no pricing, so the guard must not pretend to cap.
+            AirtimeGuard.Configure(true, 5.0, 0.0);
+            Check("without a rate nothing can be capped, and it says so",
+                AirtimeGuard.CellularAllowed(out why) && why.Contains("rate"), why);
+            Check("...the status line says it too",
+                AirtimeGuard.StatusLine().Contains("rate"), AirtimeGuard.StatusLine());
+        }
+        catch (Exception ex)
+        {
+            Check("airtime guard section ran", false, ex.Message);
+        }
+        finally
+        {
+            AirtimeGuard.StateDir = keep;
+            AirtimeGuard.Reload();
+            TryDeleteDir(dir);
+        }
+    }
+
+    // ── WiFi / MiFi alternate choice ─────────────────────────────────────
+    // The feature is additive: these checks prove the verdicts are honest
+    // (unknown is never "supported"), the control frames cannot forge a
+    // field, they are gated out of chat history, and the prompt never fires
+    // on a fresh profile or while the modem is up.
+    static void VerifyWifiMode()
+    {
+        Console.WriteLine("  wifi alternate");
+        try
+        {
+            Check("probe: goform gateway supports USSD",
+                WifiMode.ClassifyProbe("huawei-goform") == WifiMode.UssdSupport.Yes);
+            Check("probe: himi-spa firmware has no USSD",
+                WifiMode.ClassifyProbe("himi-spa") == WifiMode.UssdSupport.No);
+            Check("probe: unreachable is not a yes",
+                WifiMode.ClassifyProbe("unreachable:timed out") == WifiMode.UssdSupport.Unknown);
+            Check("probe: unknown page is not a yes",
+                WifiMode.ClassifyProbe("unknown:page not recognized") == WifiMode.UssdSupport.Unknown);
+            Check("probe: an empty answer is unknown",
+                WifiMode.ClassifyProbe("") == WifiMode.UssdSupport.Unknown &&
+                WifiMode.ClassifyProbe(null) == WifiMode.UssdSupport.Unknown);
+
+            bool inactive;
+            string s = WifiMode.DialerState(false, true, WifiMode.UssdSupport.No, out inactive);
+            Check("a connected modem is always the dialer", !inactive && s.Contains("cellular modem"), s);
+            s = WifiMode.DialerState(false, false, WifiMode.UssdSupport.No, out inactive);
+            Check("wifi mode off never marks the dialer inactive", !inactive && s.Contains("connect the modem"), s);
+            s = WifiMode.DialerState(true, false, WifiMode.UssdSupport.Yes, out inactive);
+            Check("wifi + USSD gateway keeps the dialer active", !inactive && s.Contains("supports USSD"), s);
+            s = WifiMode.DialerState(true, false, WifiMode.UssdSupport.No, out inactive);
+            Check("wifi without USSD marks the dialer inactive",
+                inactive && s.Contains("WiFi does not support USSD") && s.Contains("dialer inactive"), s);
+            Check("...and it still names the free paths",
+                s.Contains("App numbers") && s.Contains("same-network"), s);
+            s = WifiMode.DialerState(true, false, WifiMode.UssdSupport.Unknown, out inactive);
+            Check("an unverified gateway is never called supported",
+                !inactive && s.Contains("not verified"), s);
+
+            string req = WifiMode.BuildRequest("OBED", "7001234567");
+            Check("a friend request frames name and number",
+                WifiMode.IsRequest(req) && WifiMode.RequestName(req) == "OBED" &&
+                WifiMode.RequestNumber(req) == "7001234567", req);
+            string dirty = WifiMode.BuildRequest("a|b", "700|x");
+            Check("pipes cannot forge a second field",
+                WifiMode.RequestName(dirty) == "ab" && WifiMode.RequestNumber(dirty) == "700x", dirty);
+
+            string acc = WifiMode.BuildResponse("OBED", "7001234567", true);
+            Check("an accepted answer carries name and number",
+                WifiMode.IsResponse(acc) && WifiMode.ResponseAccepted(acc) &&
+                WifiMode.ResponseName(acc) == "OBED" && WifiMode.ResponseNumber(acc) == "7001234567", acc);
+            string rej = WifiMode.BuildResponse("OBED", "7001234567", false);
+            Check("a rejected answer is a no, not a maybe",
+                WifiMode.IsResponse(rej) && !WifiMode.ResponseAccepted(rej), rej);
+
+            Check("a plain chat line is not a request",
+                !WifiMode.IsRequest("hello") && WifiMode.RequestName("hello") == "");
+            Check("a request is not a response",
+                !WifiMode.IsResponse(req) && !WifiMode.ResponseAccepted("FRES|2|X|Y"));
+            Check("both frames are gated out of chat history",
+                RelayFrames.IsControl(req) && RelayFrames.IsControl(acc) &&
+                !RelayFrames.IsControl("hello there"));
+            Check("an empty frame is refused",
+                WifiMode.RequestNumber("FREQ||") == "" && !WifiMode.IsRequest(null));
+
+            Check("the prompt rule fires when cellular is down and WiFi is up",
+                WifiMode.ShouldPrompt(false, false, false, true, true));
+            Check("...but never when WiFi mode is already chosen",
+                !WifiMode.ShouldPrompt(true, false, false, true, true));
+            Check("...never after do-not-ask-again",
+                !WifiMode.ShouldPrompt(false, true, false, true, true));
+            Check("...never while the modem is up",
+                !WifiMode.ShouldPrompt(false, false, true, true, true));
+            Check("...never with no non-cellular uplink",
+                !WifiMode.ShouldPrompt(false, false, false, false, true));
+            Check("...and never on a fresh profile with no configured modem",
+                !WifiMode.ShouldPrompt(false, false, false, true, false));
+
+            Check("a fresh profile has no modem to derive",
+                !WifiMode.ModemEverConfigured("", false, false));
+            Check("a chosen port, serial or auto-connect counts as configured",
+                WifiMode.ModemEverConfigured("COM3", false, false) &&
+                WifiMode.ModemEverConfigured("", true, false) &&
+                WifiMode.ModemEverConfigured("", false, true));
+        }
+        catch (Exception ex)
+        {
+            Check("wifi alternate section ran", false, ex.Message);
+        }
+    }
+
     // ── Federation ───────────────────────────────────────────────────────
     // Three relays in a chain (R1 - R2 - R3). R1 and R3 are never connected to
     // each other, so anything that passes between them proves the directory
     // merged AND that forwarding hops through an intermediary that consents to
     // carrying it.
+    // ── WiFi mesh hop (every device a relay; only destination decrypts) ──
+    static void VerifyWifiMesh()
+    {
+        Console.WriteLine("  wifi mesh hop");
+        string dir = ScratchDir();
+        try
+        {
+            Identity me = new Identity(Path.Combine(dir, "mesh_me.key"));
+            Identity target = new Identity(Path.Combine(dir, "mesh_target.key"));
+            Identity hop1 = new Identity(Path.Combine(dir, "mesh_hop1.key"));
+            Identity hop2 = new Identity(Path.Combine(dir, "mesh_hop2.key"));
+            me.Number = "7001111111";
+            target.Number = "7002222222";
+            hop1.Number = "7003333333";
+            hop2.Number = "7004444444";
+
+            string meId = me.Fingerprint;
+            string tId = target.Fingerprint;
+            string h1 = hop1.Fingerprint;
+            string h2 = hop2.Fingerprint;
+
+            // ── path selection: no self, no target, no loops, bounded ──
+            List<WifiMeshHop> all = new List<WifiMeshHop>();
+            all.Add(MeshPeer(meId, me.PublicBase64, "7001111111", "192.168.1.10"));
+            all.Add(MeshPeer(tId, target.PublicBase64, "7002222222", "192.168.1.20"));
+            all.Add(MeshPeer(h1, hop1.PublicBase64, "7003333333", "192.168.1.30"));
+            all.Add(MeshPeer(h2, hop2.PublicBase64, "7004444444", "192.168.1.40"));
+            all.Add(MeshPeer(h1, hop1.PublicBase64, "7003333333", "192.168.1.99")); // dup id
+            all.Add(MeshPeer("", "", "x", "192.168.1.1"));                          // no key -> not a hop
+
+            List<WifiMeshHop> path; string why;
+            int n = WifiMesh.SelectPath(all, meId, tId, out path, out why);
+            Check("a mesh path is found", n >= 1, why);
+            bool selfOrTarget = false, dup = false;
+            HashSet<string> seen = new HashSet<string>();
+            for (int i = 0; i < path.Count; i++)
+            {
+                if (path[i].Id == meId || path[i].Id == tId) selfOrTarget = true;
+                if (!seen.Add(path[i].Id)) dup = true;
+            }
+            Check("no hop is us or the destination", !selfOrTarget);
+            Check("no hop is repeated", !dup);
+            Check("path is bounded to Onion.MaxLayers-2", path.Count <= Onion.MaxLayers - 2, path.Count.ToString());
+            Check("a peer without a key is not a hop", n >= 1 && !ContainsId(path, ""));
+
+            List<WifiMeshHop> none; string noneWhy;
+            int z = WifiMesh.SelectPath(new List<WifiMeshHop>(), meId, tId, out none, out noneWhy);
+            Check("no peers => no path", z == 0 && !string.IsNullOrEmpty(noneWhy));
+
+            // ── onion: every packet encrypted; only destination decrypts ──
+            string inner = WifiMesh.BuildInner("7001111111", "7002222222", "SIG", "ECHAT|hello");
+            string sf, tk, bw;
+            List<WifiMeshHop> mid = new List<WifiMeshHop> { path.Count > 0 ? path[0] : MeshPeer(h1, hop1.PublicBase64, "7003333333", "192.168.1.30") };
+            string token = WifiMesh.BuildEnvelope(me, mid, target.PublicBase64, tId, inner, out sf, out tk, out bw);
+            Check("envelope builds", token != null, bw);
+            Identity firstHop = sf == h1 ? hop1 : sf == h2 ? hop2 : null;
+            if (firstHop != null)
+            {
+                OnionHop atHop = Onion.Peel(firstHop, token);
+                Check("first hop opens ONLY its layer", atHop != null && atHop.Kind == "HOP", bw);
+                Check("...and learns ONLY the next hop", atHop != null && !string.IsNullOrEmpty(atHop.Dest) && atHop.Dest != meId);
+                Check("...and cannot see payload", atHop != null && (atHop.Body ?? "").IndexOf("hello") < 0);
+                OnionHop leak = Onion.Peel(target, token);   // wrong key on our token
+                Check("another key cannot open our layer", leak == null);
+                if (atHop != null)
+                {
+                    OnionHop atTarget = Onion.Peel(target, atHop.Body);
+                    Check("destination opens END", atTarget != null && atTarget.Kind == "END" && atTarget.Dest == tId);
+                    string f2, to2, kind2, pay2;
+                    Check("inner parses at destination only",
+                        atTarget != null && WifiMesh.TryParseInner(atTarget.Body, out f2, out to2, out kind2, out pay2) &&
+                        pay2 == "ECHAT|hello" && kind2 == "SIG", atTarget == null ? "" : atTarget.Body);
+                }
+            }
+
+            // direct (no intermediate) still seals source->destination only
+            string tDirect = WifiMesh.BuildEnvelope(me, new List<WifiMeshHop>(), target.PublicBase64, tId, inner, out sf, out tk, out bw);
+            Check("direct mesh envelope builds", tDirect != null, bw);
+            OnionHop direct = tDirect == null ? null : Onion.Peel(target, tDirect);
+            Check("direct reaches only destination", direct != null && direct.Kind == "END" && direct.Dest == tId);
+
+            // ── inner wrapper ──
+            string inn = WifiMesh.BuildInner("a|b", "c|d", "SIG", "x|y|z");
+            string iF, iTo, iK, iP;
+            Check("inner strips pipes and round-trips base64",
+                WifiMesh.TryParseInner(inn, out iF, out iTo, out iK, out iP) && iF == "ab" && iTo == "cd" && iP == "x|y|z", inn);
+            Check("non-inner rejected", !WifiMesh.TryParseInner("hello", out iF, out iTo, out iK, out iP));
+
+            // ── media envelope: opaque ciphertext, per-hop id consumption ──
+            byte[] cipher = new byte[] { 0x42, 0x00, 0xFF, 0x11, 0x7A };
+            string mline = WifiMesh.BuildMedia(new List<string> { h1, h2, tId }, cipher);
+            Check("media frame built", WifiMesh.IsMediaFrame(mline), mline);
+            string idsCsv; byte[] mpkt;
+            Check("media parses", WifiMesh.TryParseMedia(mline, out idsCsv, out mpkt) && mpkt.Length == cipher.Length && mpkt[1] == 0x00);
+            List<string> ids = WifiMesh.SplitIds(idsCsv);
+            Check("media ids ordered", ids.Count == 3 && ids[0] == h1 && ids[2] == tId);
+            Check("a hop cannot recover ciphertext from ids", idsCsv.IndexOf(Convert.ToBase64String(cipher)) < 0);
+            Check("bad media rejected", !WifiMesh.TryParseMedia("WMM|" + h1 + "|not-b64!!", out idsCsv, out mpkt));
+
+            // ── TNSRL pub= self-describing field (no shifting; advisory) ──
+            string ann = Tnsrl.BuildAnnouncement("X", IPAddress.Parse("192.168.1.30"), 45672,
+                null, 0, "", "", "", "7003333333", hop1.PublicBase64);
+            TnsrlRoute r;
+            bool ok = Tnsrl.TryParse(ann, IPAddress.Parse("192.168.1.30"), out r);
+            Check("TNSRL carries pub=", ok && r.PublicKeyB64 == hop1.PublicBase64 && r.Number == "7003333333");
+            TnsrlRoute r2;
+            Check("legacy TNSRL without pub still parses", Tnsrl.TryParse(ann.Substring(0, ann.IndexOf("|pub=")), IPAddress.Parse("192.168.1.30"), out r2) && (r2.PublicKeyB64 ?? "").Length == 0);
+            WifiMeshHop hop = WifiMesh.FromRoute(r);
+            Check("TNSRL route -> mesh hop", hop != null && hop.Id == h1 && hop.Pub == hop1.PublicBase64);
+
+            // ── hop-key pinning: first sight TOFU, a changed key is refused ──
+            Check("no pin yet => first sight allowed (TOFU)",
+                WifiMesh.HopKeyAllowed(null, hop1.PublicBase64));
+            Check("same pinned key => allowed",
+                WifiMesh.HopKeyAllowed(hop1.PublicBase64, hop1.PublicBase64));
+            Check("a DIFFERENT key for a known number => refused",
+                !WifiMesh.HopKeyAllowed(hop1.PublicBase64, hop2.PublicBase64));
+            Check("a hop with no advertised key => refused",
+                !WifiMesh.HopKeyAllowed(hop1.PublicBase64, ""));
+
+            // ── TNSRL mport= self-describing field (same rule as pub=) ──
+            string annMp = Tnsrl.BuildAnnouncement("X", IPAddress.Parse("192.168.1.30"), 45672,
+                null, 0, "", "", "", "7003333333", hop1.PublicBase64, 45721);
+            TnsrlRoute rMp;
+            bool okMp = Tnsrl.TryParse(annMp, IPAddress.Parse("192.168.1.30"), out rMp);
+            Check("TNSRL carries mport=", okMp && rMp.MeshPort == 45721, okMp ? rMp.MeshPort.ToString() : "parse failed");
+            WifiMeshHop hopMp = okMp ? WifiMesh.FromRoute(rMp) : null;
+            Check("route's mport becomes the hop port", hopMp != null && hopMp.Port == 45721,
+                hopMp == null ? "" : hopMp.Port.ToString());
+            TnsrlRoute rNoMp;
+            Check("legacy TNSRL without mport => default port 0 (caller uses 45676)",
+                Tnsrl.TryParse(ann, IPAddress.Parse("192.168.1.30"), out rNoMp) && rNoMp.MeshPort == 0);
+        }
+        catch (Exception ex)
+        {
+            Check("wifi mesh section ran", false, ex.Message);
+        }
+    }
+
+    static WifiMeshHop MeshPeer(string id, string pub, string number, string ip)
+    {
+        return new WifiMeshHop { Id = id, Pub = pub, Number = number, Ip = ip, Port = WifiMesh.MeshPort, SeenUtc = DateTime.UtcNow };
+    }
+
+    static bool ContainsId(List<WifiMeshHop> list, string id)
+    {
+        for (int i = 0; i < list.Count; i++) if (list[i].Id == id) return true;
+        return false;
+    }
+
+    // ── WifiMeshNode: real UDP, a connected device relays a hop ──
+    static void VerifyWifiMeshNode()
+    {
+        Console.WriteLine("  wifi mesh node");
+        string dir = ScratchDir();
+        try
+        {
+            Identity src = new Identity(Path.Combine(dir, "node_src.key"));
+            Identity hop = new Identity(Path.Combine(dir, "node_hop.key"));
+            Identity dst = new Identity(Path.Combine(dir, "node_dst.key"));
+            src.Number = "7001111111"; hop.Number = "7003333333"; dst.Number = "7002222222";
+
+            WifiMeshHop srcHop = NodePeer(src, 45710);
+            WifiMeshHop hopHop = NodePeer(hop, 45711);
+            WifiMeshHop dstHop = NodePeer(dst, 45712);
+
+            WifiMeshNode srcNode = new WifiMeshNode(src, delegate { return new List<WifiMeshHop> { hopHop, dstHop }; }, null);
+            WifiMeshNode hopNode = new WifiMeshNode(hop, delegate { return new List<WifiMeshHop> { srcHop, dstHop }; }, null);
+            WifiMeshNode dstNode = new WifiMeshNode(dst, delegate { return new List<WifiMeshHop> { hopHop, srcHop }; }, null);
+
+            bool delivered = false, hopSawPayload = false;
+            string got = "", gotFrom = "";
+            dstNode.Frame += delegate(string from, string payload) { delivered = true; got = payload; gotFrom = from; };
+            hopNode.Frame += delegate(string from, string payload) { hopSawPayload = true; };   // hop must not deliver
+
+            try
+            {
+                srcNode.Start(45710); hopNode.Start(45711); dstNode.Start(45712);
+                srcNode.SetEnabled(true); hopNode.SetEnabled(true); dstNode.SetEnabled(true);
+                Thread.Sleep(150);
+                bool sent = srcNode.Send("7002222222", "ECHAT|mesh-hello");
+                Check("mesh send accepted", sent);
+                for (int i = 0; i < 30 && !delivered; i++) Thread.Sleep(50);
+                Check("destination received the sealed line", delivered, got);
+                Check("...only at destination; hop did not deliver", !hopSawPayload);
+                Check("...payload intact", got == "ECHAT|mesh-hello", got);
+                Check("...sender is the source number", gotFrom == "7001111111", gotFrom);
+                Check("hop forwarded it", hopNode.Forwarded >= 1, hopNode.Forwarded.ToString());
+                Check("destination counted delivery", dstNode.Delivered >= 1, dstNode.Delivered.ToString());
+                Check("hop never opened payload (cannot read it)", !hopSawPayload);
+            }
+            finally
+            {
+                srcNode.Stop(); hopNode.Stop(); dstNode.Stop();
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("wifi mesh node section ran", false, ex.Message);
+        }
+    }
+
+    static WifiMeshHop NodePeer(Identity id, int port)
+    {
+        return new WifiMeshHop { Id = id.Fingerprint, Pub = id.PublicBase64, Number = id.Number, Ip = "127.0.0.1", Port = port, SeenUtc = DateTime.UtcNow };
+    }
+
     static void VerifyFederation()
     {
         Console.WriteLine("  federation");
@@ -1980,6 +2392,181 @@ static class ConfMixerTest
     }
 
     // A minimal ITransport stand-in, so routing rules are tested without a stream.
+    // ── Smart automatic failover ──
+    static void VerifyTransportFailover()
+    {
+        Console.WriteLine("  transport failover");
+        try
+        {
+            LoopTransport.Reset();
+            TransportRouter r = new TransportRouter();
+            // failing first: ready, but no peer to receive -> Send returns false
+            LoopTransport bad = new LoopTransport("bad", 0, 0);
+            LoopTransport good = new LoopTransport("good", 0, 0);
+            good.Bind("target");
+            r.Add(bad);
+            r.Add(good);
+            string via;
+            byte[] frame = Encoding.UTF8.GetBytes("ECHAT|x");
+            bool ok = r.TrySend("target", frame, PayloadClass.Text, out via);
+            Check("a failing transport is skipped, next takes it", ok && via == "good", via);
+            Check("...and nothing is counted on the winner", r.FailureCount("good") == 0);
+
+            TransportRouter only = new TransportRouter();
+            only.Add(new LoopTransport("only", 0, 0));   // ready but no peer
+            ok = only.TrySend("nobody", frame, PayloadClass.Text, out via);
+            Check("a lone inactive route fails honestly", !ok, via);
+            Check("...and the failure is counted", only.FailureCount("only") >= 1, only.FailureCount("only").ToString());
+
+            // inactive (not ready) transport is skipped automatically
+            // (LoopTransport is always ready; use a not-ready stub)
+            NotReadyTransport inactive = new NotReadyTransport();
+            r.Add(inactive);
+            ok = r.TrySend("target", frame, PayloadClass.Text, out via);
+            Check("an inactive transport is skipped", ok && via == "good", via);
+
+            // too-small frame ceiling is skipped automatically
+            TransportRouter r2 = new TransportRouter();
+            LoopTransport small = new LoopTransport("small", 1, 0);   // 1-byte ceiling
+            LoopTransport big = new LoopTransport("big", 0, 0);
+            big.Bind("target");
+            r2.Add(small); r2.Add(big);
+            ok = r2.TrySend("target", frame, PayloadClass.Text, out via);
+            Check("a transport too small for the frame is skipped", ok && via == "big", via);
+        }
+        catch (Exception ex)
+        {
+            Check("transport failover section ran", false, ex.Message);
+        }
+    }
+
+    // Shared-folder ("sneakernet") transport. Every assertion here drives the
+    // real class against a real temp folder: a sealed line must survive the
+    // round trip, and nothing that is not sealed mail may ever be delivered -
+    // a shared folder is writable by anyone who can reach it, so a dropped
+    // INVITE/KEYX there would forge a call or inject a session key.
+    static void VerifyDropTransport()
+    {
+        Console.WriteLine("  shared-folder (sneakernet) transport");
+        string dir = Path.Combine(ScratchDir(), "sneak_" + Guid.NewGuid().ToString("N"));
+        string medium = Path.Combine(dir, "medium");
+        DropTransport rx = null, rx2 = null, tx = null;
+        List<string[]> got = new List<string[]>();
+        object glock = new object();
+        try
+        {
+            Directory.CreateDirectory(medium);
+            Identity alice = new Identity(Path.Combine(dir, "sneak_a.key"));
+            Identity bob = new Identity(Path.Combine(dir, "sneak_b.key"));
+            alice.Number = "7011000001";
+            bob.Number = "7011000002";
+
+            string line = OfflineSeal.Seal(alice, bob.PublicBase64, alice.Number, bob.Number, "sneakernet hi");
+            Check("a sealed line builds", line != null && line.StartsWith(OfflineSeal.Verb + "|"),
+                  line == null ? "null" : line.Substring(0, Math.Min(6, line.Length)));
+
+            rx = new DropTransport(medium, bob.Number, Path.Combine(dir, "b_seen.txt"));
+            rx.Frame += delegate(string from, byte[] frame)
+            {
+                lock (glock) got.Add(new string[] { from, Encoding.UTF8.GetString(frame) });
+            };
+            Check("the receiver starts", rx.Start(), rx.LastError);
+            tx = new DropTransport(medium, alice.Number, Path.Combine(dir, "a_seen.txt"));
+            Check("the sender starts", tx.Start(), tx.LastError);
+
+            // Only sealed mail crosses this seam, on the way out as well as in.
+            Check("a live INVITE is refused by the folder",
+                  !tx.Send(bob.Number, Encoding.UTF8.GetBytes("INVITE|" + alice.Number + "|77|1")));
+            Check("a KEYX line is refused by the folder",
+                  !tx.Send(bob.Number, Encoding.UTF8.GetBytes("KEYX|zzz|yyy")));
+            Check("an empty recipient is refused", !tx.Send("", Encoding.UTF8.GetBytes(line)));
+
+            Check("sealed mail is accepted", tx.Send(bob.Number, Encoding.UTF8.GetBytes(line)), tx.LastError);
+            Check("the sealed mail arrives", WaitFor(delegate { lock (glock) return got.Count >= 1; }, 9000),
+                  "delivered=" + rx.Delivered);
+
+            string seenFrom = "", seenLine = "";
+            lock (glock) if (got.Count > 0) { seenFrom = got[0][0]; seenLine = got[0][1]; }
+            Check("...attributed to the sender", seenFrom == alice.Number, seenFrom);
+            Check("...byte-for-byte the sealed line", seenLine == line);
+            OfflineSeal.Opened opened = OfflineSeal.OpenWith(bob, seenLine, alice.PublicBase64,
+                                                            alice.Number, bob.Number);
+            Check("...and it opens only with the recipient key",
+                  opened != null && opened.Text == "sneakernet hi",
+                  opened == null ? "did not open" : opened.Text);
+
+            // Dropped files that are not sealed mail, even when the header names
+            // us. Nothing here may become a delivered frame.
+            File.WriteAllBytes(Path.Combine(medium, "forged1.sealed"),
+                Encoding.UTF8.GetBytes("SNEAK|1|7011000003|" + bob.Number + "\nINVITE|7011000003|77|1"));
+            File.WriteAllBytes(Path.Combine(medium, "forged2.sealed"),
+                Encoding.UTF8.GetBytes("SNEAK|1|7011000003|" + bob.Number + "\nKEYX|zzz|yyy"));
+            // Sealed and authentic, but addressed to somebody else: leave it.
+            string forOther = OfflineSeal.Seal(alice, bob.PublicBase64, alice.Number, "7011000009", "not yours");
+            File.WriteAllBytes(Path.Combine(medium, "other.sealed"),
+                Encoding.UTF8.GetBytes("SNEAK|1|" + alice.Number + "|7011000009\n" + forOther));
+            // Our own drop (the header says so): never hand it to ourselves.
+            File.WriteAllBytes(Path.Combine(medium, "self.sealed"),
+                Encoding.UTF8.GetBytes("SNEAK|1|" + bob.Number + "|" + bob.Number + "\n" + line));
+
+            // Absence needs a fixed wait longer than one poll (PollMs = 3000).
+            Thread.Sleep(4500);
+            int after = 0;
+            lock (glock) after = got.Count;
+            Check("forged INVITE/KEYX, a foreign recipient and our own file are NOT delivered",
+                  after == 1, "delivered=" + after);
+
+            rx.Stop();
+            string seenTxt = "";
+            try { seenTxt = File.ReadAllText(Path.Combine(dir, "b_seen.txt")); } catch { }
+            Check("the forged files are marked seen, not retried forever",
+                  seenTxt.Contains("forged1.sealed") && seenTxt.Contains("forged2.sealed"));
+
+            // Restart on the same seen index: the old file must not come back,
+            // and a genuinely new one must still arrive.
+            string line2 = OfflineSeal.Seal(alice, bob.PublicBase64, alice.Number, bob.Number, "second");
+            Check("a second sealed mail is accepted", tx.Send(bob.Number, Encoding.UTF8.GetBytes(line2)), tx.LastError);
+            rx2 = new DropTransport(medium, bob.Number, Path.Combine(dir, "b_seen.txt"));
+            rx2.Frame += delegate(string from, byte[] frame)
+            {
+                lock (glock) got.Add(new string[] { from, Encoding.UTF8.GetString(frame) });
+            };
+            Check("the receiver restarts with its seen index", rx2.Start(), rx2.LastError);
+            Check("the new line arrives after restart",
+                  WaitFor(delegate { lock (glock) return got.Count >= 2; }, 9000),
+                  "delivered=" + got.Count);
+            Thread.Sleep(3500);
+            lock (glock)
+            {
+                Check("the first line is not delivered a second time", got.Count == 2, "delivered=" + got.Count);
+                Check("...and the new line is the second one", got.Count > 1 && got[1][1] == line2);
+            }
+        }
+        catch (Exception ex)
+        {
+            Check("shared-folder section ran", false, ex.Message);
+        }
+        finally
+        {
+            try { if (rx != null) rx.Stop(); } catch { }
+            try { if (rx2 != null) rx2.Stop(); } catch { }
+            try { if (tx != null) tx.Stop(); } catch { }
+            TryDeleteDir(dir);
+        }
+    }
+
+    sealed class NotReadyTransport : ITransport
+    {
+        public event Action<string, byte[]> Frame;
+        public string Name { get { return "not-ready"; } }
+        public int MaxFrameBytes { get { return 0; } }
+        public int BitRate { get { return 0; } }
+        public bool RequiresConsent { get { return false; } }
+        public bool Ready { get { return false; } }
+        public string LastError { get { return "inactive"; } }
+        public bool Send(string to, byte[] frame) { return true; }   // must not be called when not ready
+    }
+
     sealed class StubTransport : ITransport
     {
         public StubTransport(string name, int maxFrame, int rate, bool carries)
@@ -3399,6 +3986,10 @@ static class ConfMixerTest
     static void VerifyPrekeys()
     {
         Console.WriteLine("  prekeys: the offline envelope");
+        string protectedSecret = SecretProtector.Protect("secret-token");
+        Check("secret protection does not store plaintext and round-trips",
+              protectedSecret.IndexOf("secret-token", StringComparison.Ordinal) < 0 &&
+              SecretProtector.Unprotect(protectedSecret) == "secret-token");
         string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pk_tmp_" + DateTime.Now.Ticks);
         try { Directory.CreateDirectory(root); } catch { }
         Identity alice = new Identity(Path.Combine(root, "alice.key")); alice.Number = "7006660001";
@@ -3505,6 +4096,32 @@ static class ConfMixerTest
         Check("...and the queue did not take it", dir.QueuedMailCount == plainBefore,
               "grew by " + (dir.QueuedMailCount - plainBefore));
         Check("the gate separates the three cases correctly", MailIsSealedRuleSeparates());
+        Check("a hostile mail id cannot be a path or arbitrary file name",
+              !CallServer.IsMailId("") && !CallServer.IsMailId("../evil") &&
+              !CallServer.IsMailId("..\\evil") && !CallServer.IsMailId("abc/def") &&
+              !CallServer.IsMailId("not-hex!") && CallServer.IsMailId("0123456789abcdef0123456789abcdef"));
+        string carriedTo = "7001111111";
+        string carriedFrom = "7002222222";
+        Check("carried mail still requires a sealed MSG envelope",
+              !CallServer.CarriedMailValid("MSG|" + carriedTo + "|" + carriedFrom + "|CHAT|plain", carriedTo) &&
+              CallServer.CarriedMailValid("MSG|" + carriedTo + "|" + carriedFrom + "|ECHAT|abcdef", carriedTo) &&
+              CallServer.CarriedMailValid("MSG|" + carriedTo + "|" + carriedFrom + "|ECHATK|box|sig", carriedTo) &&
+              !CallServer.CarriedMailValid("MSG|7003333333|" + carriedFrom + "|ECHAT|abcdef", carriedTo));
+        Check("onion force mode refuses cleartext END fallback",
+              !CallServer.OnionFallbackAllowed("force") &&
+              CallServer.OnionFallbackAllowed("best") && CallServer.OnionFallbackAllowed("off"));
+        Check("require TLS refuses cleartext relay clients",
+              !RelayClient.TlsAllowed("localhost:45675", true) &&
+              RelayClient.TlsAllowed("tls://localhost:45675", true) &&
+              RelayClient.TlsAllowed("ssl://localhost:45675", true) &&
+              RelayClient.TlsAllowed("localhost:45675", false));
+        string oldBody = carriedFrom + "|" + carriedTo + "|" +
+            (DateTime.Now.Ticks - OfflineSeal.MaxAgeTicks - TimeSpan.TicksPerMinute).ToString(System.Globalization.CultureInfo.InvariantCulture) + "|stale";
+        string oldBox = SealedBox.Seal(alice.PublicBase64, Encoding.UTF8.GetBytes(oldBody));
+        string oldSig = Convert.ToBase64String(alice.Sign(Encoding.UTF8.GetBytes(OfflineSeal.Verb + "|" + oldBox)));
+        string oldLine = OfflineSeal.Verb + "|" + oldBox + "|" + oldSig;
+        Check("offline seal rejects a captured old timestamp",
+              OfflineSeal.OpenWith(alice, oldLine, alice.PublicBase64, carriedFrom, carriedTo) == null);
         // A key exchange aimed at somebody who is away is not mail. It used to be
         // queued exactly like a message and delivered hours later as a stale KEYX,
         // completing a session nobody was waiting for - and offline sealing made it

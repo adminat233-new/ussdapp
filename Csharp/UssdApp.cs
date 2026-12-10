@@ -44,6 +44,32 @@ namespace UssdApp
         }
     }
 
+    // Control frames ride the sealed chat transport but are not chat messages.
+    // Both the UI dispatcher and the headless selftest must agree on the set.
+    internal static class RelayFrames
+    {
+        internal static bool IsControl(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            return text.StartsWith("RCMD|", StringComparison.Ordinal) ||
+                   text.StartsWith("RCMD_RES|", StringComparison.Ordinal) ||
+                   text.StartsWith("PRESENCE|", StringComparison.Ordinal) ||
+                   text.StartsWith("MCP|", StringComparison.Ordinal) ||
+                   // WiFi-mode friend requests/answers: control frames, never chat.
+                   WifiMode.IsRequest(text) || WifiMode.IsResponse(text);
+        }
+    }
+
+    internal static class AudioFilterSettings
+    {
+        internal static bool Apply(AudioFilter filter, AppConfig c)
+        {
+            bool enabled = c != null && c.noise_filter;
+            if (filter != null) filter.Enabled = enabled;
+            return enabled;
+        }
+    }
+
     public static class Program
     {
         [STAThread]
@@ -528,6 +554,68 @@ namespace UssdApp
                 { sb.AppendLine("Opt-in covers later links, per-link no wins: FAIL (default=" + byDefault + ", overruled=" + overruled + ")"); routeOk = false; }
                 else sb.AppendLine("Opt-in covers later links, per-link no wins: OK");
 
+                // 11. MiFi/Wi-Fi fallback: opt-in, only when the normal paths
+                //     are down, and TLS by default rather than an unauthenticated
+                //     socket dressed up as an "encrypted route".
+                string mifiGw = MifiRoute.GatewayHost("http://192.168.100.1/");
+                MifiRoute.Decision off = MifiRoute.Decide(false, false, false, true,
+                    "relay.example:45675", "", "192.168.100.5", mifiGw, "Wi-Fi", true);
+                MifiRoute.Decision relayUp = MifiRoute.Decide(true, true, false, true,
+                    "relay.example:45675", "", "192.168.100.5", mifiGw, "Wi-Fi", true);
+                MifiRoute.Decision lanUp = MifiRoute.Decide(true, false, true, true,
+                    "relay.example:45675", "", "192.168.100.5", mifiGw, "Wi-Fi", true);
+                MifiRoute.Decision noGw = MifiRoute.Decide(true, false, false, false,
+                    "relay.example:45675", "", "192.168.100.5", mifiGw, "Wi-Fi", true);
+                MifiRoute.Decision mifi = MifiRoute.Decide(true, false, false, true,
+                    "relay.example:45675", "", "192.168.100.5", mifiGw, "Wi-Fi", true);
+                MifiRoute.Decision plain = MifiRoute.Decide(true, false, false, true,
+                    "relay.example:45675", "", "192.168.100.5", mifiGw, "Wi-Fi", false);
+                string tlsAddr = MifiRoute.NormalizeRelayAddress("relay.example:45675", true);
+                if (off.Use || relayUp.Use || lanUp.Use || noGw.Use || mifiGw != "192.168.100.1" ||
+                    !mifi.Use || mifi.Address != tlsAddr || !MifiRoute.IsTlsAddress(tlsAddr) ||
+                    !mifi.TransportTls || mifi.Encryption.IndexOf("TLS") < 0 ||
+                    plain.TransportTls || plain.Encryption.IndexOf("app-level") < 0)
+                {
+                    sb.AppendLine("MiFi fallback policy (opt-in / last resort / TLS default): FAIL -> " +
+                        mifi.Address + " [" + mifi.Encryption + "] / " + tlsAddr);
+                    routeOk = false;
+                }
+                else sb.AppendLine("MiFi fallback policy (opt-in / last resort / TLS default): OK (" + mifi.Address + ")");
+
+                // 12. Hardware-independent discovery. No machine-specific value is
+                // asserted here: the tests use synthetic captions/candidates so the
+                // same checks pass on any Windows install.
+                string rawGw = NetworkDiscovery.NormalizeGateway("10.99.0.1");
+                string urlGw = NetworkDiscovery.NormalizeGateway("https://router.example:8443/");
+                NetworkCandidate synthetic = new NetworkCandidate
+                {
+                    InterfaceName = "Wi-Fi",
+                    InterfaceKind = "wi-fi",
+                    GatewayIp = "10.99.0.1",
+                    LocalIp = "10.99.0.20",
+                    Metric = 10,
+                    TypeRank = 4
+                };
+                List<PortInfo> samplePorts = new List<PortInfo>();
+                samplePorts.Add(new PortInfo { Port = "COM3", Caption = "u-blox GNSS NMEA (COM3)", Kind = PortDetector.ClassifyCaption("u-blox GNSS NMEA (COM3)") });
+                samplePorts.Add(new PortInfo { Port = "COM6", Caption = "LTE Modem Application Interface (COM6)", Kind = PortDetector.ClassifyCaption("LTE Modem Application Interface (COM6)") });
+                samplePorts.Add(new PortInfo { Port = "COM9", Caption = "FTDI USB Serial Port (COM9)", Kind = PortDetector.ClassifyCaption("FTDI USB Serial Port (COM9)") });
+                PortInfo pickedGps = PortDetector.PickForKind(samplePorts, PortKind.Gps, "COM7");
+                PortInfo pickedPcb = PortDetector.PickForKind(samplePorts, PortKind.Pcb, "");
+                string host = NetworkDiscovery.HostName();
+                if (rawGw != "http://10.99.0.1" || urlGw != "https://router.example:8443" ||
+                    synthetic.Display.IndexOf("10.99.0.1") < 0 ||
+                    pickedGps == null || pickedGps.Port != "COM3" ||
+                    pickedPcb == null || pickedPcb.Port != "COM9" ||
+                    string.IsNullOrEmpty(host))
+                {
+                    sb.AppendLine("Automatic gateway/host/port discovery: FAIL -> gw=" + rawGw +
+                                  ", url=" + urlGw + ", gps=" + (pickedGps == null ? "none" : pickedGps.Port) +
+                                  ", pcb=" + (pickedPcb == null ? "none" : pickedPcb.Port));
+                    routeOk = false;
+                }
+                else sb.AppendLine("Automatic gateway/host/port discovery: OK (synthetic; host=" + host + ")");
+
                 sb.AppendLine("Routing: " + (routeOk ? "OK" : "FAIL"));
                 if (!routeOk) pass = false;
                 LoopTransport.Reset();
@@ -679,58 +767,176 @@ namespace UssdApp
             {
                 string rcDir = Path.Combine(Path.GetTempPath(), "ussd_rc_selftest_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(rcDir);
+                string notePath = Path.Combine(rcDir, "note.txt");
+                File.WriteAllText(notePath, "selftest note");
                 RemoteControl rc = new RemoteControl(rcDir);
-                bool dialogRaised = false;
-                string pingOutput = "";
+                object sync = new object();
+                List<string> dialogs = new List<string>();
+                List<string> outputs = new List<string>();
+                Dictionary<string, string> pendingById = new Dictionary<string, string>();
                 string trackerNumber = "";
-                string chatNumber = "";
-                string chatMessage = "";
 
                 rc.PermissionRequested += delegate(PermissionRequest r)
                 {
-                    dialogRaised = true;
-                    rc.Approve(r.Id, false);
+                    lock (sync)
+                    {
+                        dialogs.Add(r.From + "|" + r.Command);
+                        pendingById[r.Id] = r.Command;
+                    }
                 };
-                rc.CommandExecuted += delegate(string id, string output)
+                rc.CommandExecuted += delegate(string id, string output) { lock (sync) outputs.Add(output); };
+                rc.StartCallRequested += delegate(string number, bool video) { trackerNumber = number + (video ? "|video" : "|voice"); };
+                rc.RunUssdRequested += delegate(string code)
                 {
-                    if (output.StartsWith("PONG")) pingOutput = output;
+                    return "USSD code prepared in the USSD tab; press SEND - nothing sent to the carrier: " + code;
                 };
-                rc.StartCallRequested += delegate(string number, bool video)
+                rc.SendSmsRequested += delegate(string number, string body)
                 {
-                    trackerNumber = number + (video ? "|video" : "|voice");
+                    return "ERROR: SMS send failed for " + number + " (simulated failure)";
                 };
                 rc.SendChatRequested += delegate(string number, string message)
                 {
-                    chatNumber = number;
-                    chatMessage = message;
+                    return "ERROR: sealed chat unavailable for " + number + " (simulated failure)";
+                };
+
+                Func<string, bool> sawDialog = delegate(string key)
+                {
+                    lock (sync) return dialogs.Contains(key);
+                };
+                Func<string, bool> sawOutput = delegate(string fragment)
+                {
+                    lock (sync)
+                    {
+                        foreach (string o in outputs) if (o.Contains(fragment)) return true;
+                        return false;
+                    }
+                };
+                Func<string, string> lastGateId = delegate(string key)
+                {
+                    lock (sync)
+                    {
+                        foreach (KeyValuePair<string, string> kv in pendingById)
+                            if (kv.Value == key) return kv.Key;
+                        return "";
+                    }
                 };
 
                 string pingId = rc.Request("selftest_ping", "ping", "");
-                for (int i = 0; i < 40 && pingOutput.Length == 0; i++) Thread.Sleep(25);
-                bool toolsOk = !string.IsNullOrEmpty(pingId) && dialogRaised && pingOutput.StartsWith("PONG");
-                sb.AppendLine("RC request/approval/event pipeline: " + (toolsOk ? "OK" : "FAIL"));
-                if (!toolsOk) pass = false;
+                bool pipelineOk = !string.IsNullOrEmpty(pingId) &&
+                    WaitFor(delegate { return sawDialog("selftest_ping|ping"); }, 1000);
+                if (!string.IsNullOrEmpty(pingId)) rc.Approve(pingId, false);
+                pipelineOk = pipelineOk && WaitFor(delegate { return sawOutput("PONG"); }, 1000);
+                sb.AppendLine("RC request/approval/event pipeline: " + (pipelineOk ? "OK" : "FAIL"));
+                if (!pipelineOk) pass = false;
 
                 string callId = rc.Request("selftest_call", "startcall", "7001111111|video");
-                for (int i = 0; i < 40 && trackerNumber.Length == 0; i++) Thread.Sleep(25);
+                WaitFor(delegate { return sawDialog("selftest_call|startcall"); }, 1000);
+                if (!string.IsNullOrEmpty(callId)) rc.Approve(callId, false);
+                WaitFor(delegate { return trackerNumber.Length > 0; }, 1000);
                 bool callOk = !string.IsNullOrEmpty(callId) && trackerNumber == "7001111111|video";
                 sb.AppendLine("RC startcall callback: " + (callOk ? "OK" : "FAIL -> " + trackerNumber));
                 if (!callOk) pass = false;
 
+                // Always-allow is a grant from one peer for one command.
+                string peerAId = rc.Request("peerA", "ping", "");
+                WaitFor(delegate { return sawDialog("peerA|ping"); }, 1000);
+                if (!string.IsNullOrEmpty(peerAId)) rc.Approve(peerAId, true);
+                WaitFor(delegate { return sawOutput("PONG"); }, 1000);
+                string peerBId = rc.Request("peerB", "ping", "");
+                bool peerBDialog = WaitFor(delegate { return sawDialog("peerB|ping"); }, 1000);
+                string audit = ReadAuditShared(Path.Combine(rcDir, "remote_audit.log"));
+                bool peerScopedOk = peerBDialog && !Regex.IsMatch(audit, "AUTO-APPROVED.*from=peerB cmd=ping");
+                if (!string.IsNullOrEmpty(peerBId)) rc.Deny(peerBId);
+                sb.AppendLine("Always-allow is peer scoped: " + (peerScopedOk ? "OK" : "FAIL"));
+                if (!peerScopedOk) pass = false;
+
                 string manifest = McpEngine.GetToolsManifestJson();
                 bool manifestOk = manifest.Contains("open_laptop_tracker") &&
-                    manifest.Contains("initiate_call") && manifest.Contains("send_chat");
-                sb.AppendLine("MCP manifest has tracker/call/chat tools: " + (manifestOk ? "OK" : "FAIL"));
+                    manifest.Contains("initiate_call") && manifest.Contains("send_chat") &&
+                    manifest.Contains("\"isDangerous\":true") && manifest.Contains("\"isDangerous\":false");
+                sb.AppendLine("MCP manifest has tracker/call/chat tools and danger flags: " + (manifestOk ? "OK" : "FAIL"));
                 if (!manifestOk) pass = false;
+
+                // A dangerous MCP tool must not inherit a prior RC approval.
+                string readId = rc.Request("peerA", "readfile", notePath);
+                WaitFor(delegate { return sawDialog("peerA|readfile"); }, 1000);
+                if (!string.IsNullOrEmpty(readId)) rc.Approve(readId, true);
+                WaitFor(delegate { return sawOutput("selftest note"); }, 1000);
+                int dialogsBeforeDanger;
+                lock (sync) dialogsBeforeDanger = dialogs.Count;
+                string dangerJson = "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\"," +
+                    "\"params\":{\"name\":\"read_text_file\",\"arguments\":{\"path\":\"" + notePath + "\"}}}";
+                string dangerResponse = McpEngine.ProcessMcpJsonRpc(dangerJson, rc, "peerA");
+                bool dangerDialog = WaitFor(delegate { lock (sync) return dialogs.Count > dialogsBeforeDanger; }, 1000);
+                bool dangerOk = dangerResponse.Contains("Queued for consent approval (not yet executed).") && dangerDialog;
+                string dangerGate = lastGateId("readfile");
+                if (dangerGate.Length > 0) rc.Deny(dangerGate);
+                sb.AppendLine("MCP isDangerous refuses auto-approval: " + (dangerOk ? "OK" : "FAIL"));
+                if (!dangerOk) pass = false;
+
+                // A non-dangerous tool may use the peer-scoped approval, and the
+                // JSON-RPC text must not claim it is still queued.
+                string sysId = rc.Request("peerB", "sysinfo", "");
+                WaitFor(delegate { return sawDialog("peerB|sysinfo"); }, 1000);
+                if (!string.IsNullOrEmpty(sysId)) rc.Approve(sysId, true);
+                int dialogsBeforeBenign;
+                lock (sync) dialogsBeforeBenign = dialogs.Count;
+                string benignJson = "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\"," +
+                    "\"params\":{\"name\":\"get_system_telemetry\",\"arguments\":{}}}";
+                string benignResponse = McpEngine.ProcessMcpJsonRpc(benignJson, rc, "peerB");
+                bool benignOk = benignResponse.Contains("Execution started under previously approved consent") &&
+                                !benignResponse.Contains("Queued for consent approval") &&
+                                benignResponse.Contains("RCMD_RES|mcpresult|");
+                lock (sync) benignOk = benignOk && dialogs.Count == dialogsBeforeBenign;
+                sb.AppendLine("MCP auto-approved response is honest: " + (benignOk ? "OK" : "FAIL"));
+                if (!benignOk) pass = false;
 
                 string chatJson = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\"," +
                     "\"params\":{\"name\":\"send_chat\",\"arguments\":{\"number\":\"7001111111\",\"message\":\"selftest sealed hello\"}}}";
                 string chatResponse = McpEngine.ProcessMcpJsonRpc(chatJson, rc, "selftest_mcp");
-                for (int i = 0; i < 40 && chatNumber.Length == 0; i++) Thread.Sleep(25);
-                bool chatOk = chatResponse.Contains("Queued for consent approval (not yet executed). Consent gate ID:") &&
-                    chatNumber == "7001111111" && chatMessage == "selftest sealed hello";
-                sb.AppendLine("MCP nested send_chat args: " + (chatOk ? "OK" : "FAIL -> " + chatNumber + "/" + chatMessage));
+                bool chatQueued = WaitFor(delegate { return sawDialog("selftest_mcp|sendchat"); }, 1000);
+                string chatGate = lastGateId("sendchat");
+                bool chatOk = chatQueued && chatGate.Length > 0 &&
+                    chatResponse.Contains("Consent gate ID: " + chatGate);
+                if (chatGate.Length > 0) rc.Deny(chatGate);
+                sb.AppendLine("MCP nested send_chat args and gate id: " + (chatOk ? "OK" : "FAIL"));
                 if (!chatOk) pass = false;
+
+                // Status callbacks report what really happened, not "queued".
+                string[] statusChecks = new string[] { "runussd:*124#", "sendsms:7001111111|body", "sendchat:7001111111|hello" };
+                foreach (string check in statusChecks)
+                {
+                    int colon = check.IndexOf(':');
+                    string cmd = check.Substring(0, colon);
+                    string arg = check.Substring(colon + 1);
+                    string id = rc.Request("selftest_status", cmd, arg);
+                    WaitFor(delegate { return sawDialog("selftest_status|" + cmd); }, 1000);
+                    if (!string.IsNullOrEmpty(id)) rc.Approve(id, false);
+                }
+                bool ussdOk = WaitFor(delegate { return sawOutput("press SEND - nothing sent"); }, 1000);
+                bool smsOk = WaitFor(delegate { return sawOutput("ERROR: SMS send failed"); }, 1000);
+                bool chatFailOk = WaitFor(delegate { return sawOutput("ERROR: sealed chat unavailable"); }, 1000);
+                string statusAudit = ReadAuditShared(Path.Combine(rcDir, "remote_audit.log"));
+                bool statusOk = ussdOk && smsOk && chatFailOk &&
+                    !Regex.IsMatch(statusAudit, "EXECUTED:.*(SMS queued|Chat queued|USSD queued)", RegexOptions.IgnoreCase);
+                sb.AppendLine("RC status strings report completion/failure: " + (statusOk ? "OK" : "FAIL"));
+                if (!statusOk) pass = false;
+
+                bool controlGateOk = RelayFrames.IsControl("RCMD_RES|sysinfo|CANARY") &&
+                    RelayFrames.IsControl("RCMD|ping|") && !RelayFrames.IsControl("plain hello");
+                sb.AppendLine("Control frames are excluded from chat history: " + (controlGateOk ? "OK" : "FAIL"));
+                if (!controlGateOk) pass = false;
+
+                AppConfig noiseCfg = new AppConfig();
+                noiseCfg.noise_filter = false;
+                bool noiseOk = !ApplyNoiseFilterSetting(new AudioFilter(), noiseCfg);
+                sb.AppendLine("Saved noise_filter=false restores the audio flag: " + (noiseOk ? "OK" : "FAIL"));
+                if (!noiseOk) pass = false;
+
+                bool wakeOptInOk = !ConnectionHelper.ShouldRegisterAtLogin(false) &&
+                    ConnectionHelper.ShouldRegisterAtLogin(true);
+                sb.AppendLine("Wake agent registration is opt-in: " + (wakeOptInOk ? "OK" : "FAIL"));
+                if (!wakeOptInOk) pass = false;
 
                 try { Directory.Delete(rcDir, true); } catch { }
             }
@@ -738,6 +944,45 @@ namespace UssdApp
 
             File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "selftest.log"), sb.ToString());
             return pass ? 0 : 1;
+        }
+
+        private static bool WaitFor(Func<bool> predicate, int timeoutMs)
+        {
+            DateTime deadline = DateTime.Now.AddMilliseconds(timeoutMs);
+            while (DateTime.Now < deadline)
+            {
+                if (predicate()) return true;
+                Thread.Sleep(25);
+            }
+            return predicate();
+        }
+
+        // The RC audit file is appended from worker threads while the selftest
+        // inspects it. A plain ReadAllText can lose a race with that writer (or
+        // with an antivirus scanner) and turn a passing gate into a false FAIL.
+        private static string ReadAuditShared(string path)
+        {
+            Exception last = null;
+            for (int i = 0; i < 20; i++)
+            {
+                try
+                {
+                    using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (StreamReader sr = new StreamReader(fs))
+                        return sr.ReadToEnd();
+                }
+                catch (Exception ex)
+                {
+                    last = ex;
+                    Thread.Sleep(50);
+                }
+            }
+            throw last;
+        }
+
+        private static bool ApplyNoiseFilterSetting(AudioFilter filter, AppConfig c)
+        {
+            return AudioFilterSettings.Apply(filter, c);
         }
 
         private static bool HasOk(string[] lines)
@@ -790,6 +1035,19 @@ namespace UssdApp
     }
 
     // ======================= Port detection =======================
+    // A COM number alone says nothing about what is attached. Windows exposes
+    // the device caption through WMI, and that is what lets the app offer a GPS
+    // port, a cellular AT port, and a generic PCB/USB-serial port without ever
+    // opening a port to find out. These are candidates, not proof of function.
+    public enum PortKind
+    {
+        Unknown,
+        Gps,
+        Modem,
+        Pcb,
+        Radio
+    }
+
     public static class PortDetector
     {
         public static List<PortInfo> GetPortsWithNames()
@@ -815,9 +1073,48 @@ namespace UssdApp
             {
                 string cap;
                 if (!captions.TryGetValue(p, out cap)) cap = p;
-                list.Add(new PortInfo { Port = p, Caption = cap });
+                PortInfo info = new PortInfo { Port = p, Caption = cap };
+                info.Kind = ClassifyCaption(cap);
+                list.Add(info);
             }
             return list;
+        }
+
+        // Classification is deliberately caption-based and conservative: a
+        // generic USB-serial chip is only a PCB candidate, never called a GPS
+        // or a modem just because it happens to be on COM3.
+        public static PortKind ClassifyCaption(string caption)
+        {
+            string s = (caption ?? "").ToLowerInvariant();
+            if (s.Contains("gps") || s.Contains("gnss") || s.Contains("nmea") ||
+                s.Contains("global positioning") || s.Contains("u-blox") || s.Contains("ublox"))
+                return PortKind.Gps;
+            if (s.Contains("rnode") || s.Contains("kiss") || s.Contains("tnc") ||
+                s.Contains("lora") || s.Contains("reticulum"))
+                return PortKind.Radio;
+            if (s.Contains("application interface") || s.Contains("at command") ||
+                s.Contains("cellular") || s.Contains("modem") || s.Contains("wwan") ||
+                s.Contains("lte") || s.Contains("4g") || s.Contains("5g") ||
+                s.Contains("mobile broadband"))
+                return PortKind.Modem;
+            if (s.Contains("ftdi") || s.Contains("cp210") || s.Contains("ch340") ||
+                s.Contains("pl2303") || s.Contains("silicon labs") || s.Contains("usb serial") ||
+                s.Contains("usb-serial") || s.Contains("serial port") || s.Contains("cdc"))
+                return PortKind.Pcb;
+            return PortKind.Unknown;
+        }
+
+        // A saved choice is kept while the device is still present; otherwise
+        // the first device of that class is offered. Nothing is opened here.
+        public static PortInfo PickForKind(List<PortInfo> ports, PortKind kind, string savedPort)
+        {
+            if (ports == null) return null;
+            if (!string.IsNullOrEmpty(savedPort))
+                foreach (PortInfo p in ports)
+                    if (p.Port == savedPort && p.Kind == kind) return p;
+            foreach (PortInfo p in ports)
+                if (p.Kind == kind) return p;
+            return null;
         }
 
         public static string FindModemPort(string[] ports)
@@ -831,13 +1128,20 @@ namespace UssdApp
             List<PortInfo> ranked = new List<PortInfo>();
             // Application-interface caption always outranks the saved port: a stale
             // saved COM (e.g. the low-level Modem interface) must not beat COM3.
-            AddWhere(ranked, ports, delegate (PortInfo p) { return L(p).Contains("application interface"); });
+            AddWhere(ranked, ports, delegate (PortInfo p)
+            {
+                return p.Kind == PortKind.Modem && L(p).Contains("application interface");
+            });
             // Saved port wins only among the remaining candidates (still a good class).
             if (savedPort != null)
                 foreach (PortInfo p in ports)
                     if (p.Port == savedPort && !ranked.Contains(p)) { ranked.Add(p); break; }
-            AddWhere(ranked, ports, delegate (PortInfo p) { return L(p).Contains("modem"); });
-            AddWhere(ranked, ports, delegate (PortInfo p) { return !L(p).Contains("nmea") && !L(p).Contains("diagnostic"); });
+            AddWhere(ranked, ports, delegate (PortInfo p) { return p.Kind == PortKind.Modem; });
+            AddWhere(ranked, ports, delegate (PortInfo p) { return p.Kind == PortKind.Pcb; });
+            AddWhere(ranked, ports, delegate (PortInfo p)
+            {
+                return p.Kind != PortKind.Gps && p.Kind != PortKind.Radio && !L(p).Contains("diagnostic");
+            });
             AddWhere(ranked, ports, delegate (PortInfo p) { return true; });
             return ranked;
         }
@@ -876,6 +1180,7 @@ namespace UssdApp
     {
         public string Port;
         public string Caption;
+        public PortKind Kind;
     }
 
     // ======================= Serial helpers (probe / legacy) =======================
@@ -2293,9 +2598,61 @@ namespace UssdApp
         }
     }
 
+    // Secret storage helper. On Windows, DPAPI protects values for the current
+    // user; no new source file is needed. Legacy plaintext config is still
+    // accepted once, then re-saved in protected form. On non-Windows this does
+    // not silently write plaintext secrets; relayd itself does not need these
+    // app-only fields. C# 5 / .NET 4.0 BCL only.
+    public static class SecretProtector
+    {
+        const string Prefix = "DPAPI1:";
+        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("UssdApp.Config.v1");
+
+        public static bool IsWindows { get { return Environment.OSVersion.Platform == PlatformID.Win32NT; } }
+
+        public static string Protect(string plain)
+        {
+            if (string.IsNullOrEmpty(plain)) return "";
+            if (!IsWindows) return "";
+            try
+            {
+                byte[] raw = Encoding.UTF8.GetBytes(plain);
+                byte[] protectedBytes = System.Security.Cryptography.ProtectedData.Protect(
+                    raw, Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                return Prefix + Convert.ToBase64String(protectedBytes);
+            }
+            catch { return ""; }
+        }
+
+        public static string Unprotect(string stored)
+        {
+            if (string.IsNullOrEmpty(stored)) return "";
+            string s = stored.Trim();
+            if (!s.StartsWith(Prefix, StringComparison.Ordinal))
+                return s; // legacy plaintext read; caller re-saves protected
+            try
+            {
+                byte[] protectedBytes = Convert.FromBase64String(s.Substring(Prefix.Length));
+                byte[] raw = System.Security.Cryptography.ProtectedData.Unprotect(
+                    protectedBytes, Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                return Encoding.UTF8.GetString(raw);
+            }
+            catch { return ""; }
+        }
+    }
+
     public class AppConfig
     {
-        public string mifi_ip = "http://192.168.100.1";
+        // mifi_ip is the effective address used by this install. On a new
+        // install it is empty and mifi_ip_auto fills it from the active Windows
+        // route. An explicit address is kept in mifi_ip_manual so turning auto
+        // detection on/off never destroys what the user typed.
+        public string mifi_ip = "";
+        public string mifi_ip_manual = "";
+        public bool mifi_ip_auto = true;
+        public string gps_port = "";
+        public string pcb_port = "";
+        public bool ports_auto = true;
         public string com_port = "";
         public string baud = "115200";
         public bool use_serial = false;
@@ -2321,6 +2678,35 @@ namespace UssdApp
         // networks have a router that will answer the question.
         public bool relay_port_map = false;
         public bool relay_tls = false;      // require authenticated TLS 1.2 on hosted relay sockets
+        // Client-side TLS requirement: this install refuses a cleartext relay
+        // address. Distinct from relay_tls, which is only for hosting a relay.
+        public bool require_relay_tls = false;
+        // MiFi / Wi-Fi fallback. Off by default: a new install must not bind a
+        // socket to a network interface just because one exists. Once enabled,
+        // the app decides automatically when the relay and LAN mesh are both
+        // down and the configured MiFi gateway answers. The fallback relay is
+        // blank by default, which means "use the same relay, via this NIC".
+        public bool mifi_fallback = false;
+        public string mifi_fallback_relay = "";
+        public bool mifi_fallback_require_tls = true;
+        // WiFi / MiFi as an explicit ALTERNATE choice. Both are inert by
+        // default: mifi_fallback above auto-binds once enabled, while these
+        // two only unlock the opt-in prompt/dialog and the WiFi verdicts.
+        // wifi_prompt is cleared by "don't ask again" in the popup.
+        public bool wifi_mode = false;
+        public bool wifi_prompt = true;
+        // WiFi-mesh multi-hop: use connected devices as relays/hops, packets
+        // encrypted end-to-end (only destination decrypts). Only active when
+        // wifi_mode is on; inert by default at the L9 level. Cellular untouched.
+        public bool wifi_mesh = true;
+        // UDP port the WiFi-mesh hop listens on. 45676 by default; a profile
+        // or --mesh-port= can move it so two instances on one PC (or a node
+        // behind a forward) do not collide. Advertised to peers as `mport=`.
+        public int mesh_port = 45676;
+        // Shared-folder ("sneakernet") alternate: a folder two people already
+        // sync (USB stick, LAN share, cloud folder). Sealed mail only, and only
+        // used when every live path refused. Empty = off (L9: inert by default).
+        public string sneakernet_folder = "";
         // Federation: this PC carrying traffic for other relays, and which
         // relays it dials out to. Defaults keep today's behaviour - hosting is
         // unchanged, and nothing is relayed to strangers until it is turned on.
@@ -2408,15 +2794,22 @@ namespace UssdApp
                     AppConfig c = new AppConfig();
                     Match m;
                     m = Regex.Match(t, "\"mifi_ip\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.mifi_ip = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"mifi_ip_manual\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.mifi_ip_manual = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"mifi_ip_auto\"\\s*:\\s*(true|false)"); if (m.Success) c.mifi_ip_auto = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"gps_port\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.gps_port = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"pcb_port\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.pcb_port = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"ports_auto\"\\s*:\\s*(true|false)"); if (m.Success) c.ports_auto = m.Groups[1].Value == "true";
                     m = Regex.Match(t, "\"com_port\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.com_port = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"baud\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.baud = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"use_serial\"\\s*:\\s*(true|false)"); if (m.Success) c.use_serial = m.Groups[1].Value == "true";
                     m = Regex.Match(t, "\"auto_connect\"\\s*:\\s*(true|false)"); if (m.Success) c.auto_connect = m.Groups[1].Value == "true";
                     m = Regex.Match(t, "\"virtual_number\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.virtual_number = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"number_token\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.number_token = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"number_token_protected\"\\s*:\\s*\"([^\"]*)\""); if (m.Success && m.Groups[1].Value.Length > 0) c.number_token = SecretProtector.Unprotect(U(m.Groups[1].Value));
                     m = Regex.Match(t, "\"relay_server\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.relay_server = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"tracker_server\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.tracker_server = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"tracker_pair_code\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.tracker_pair_code = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"tracker_pair_code_protected\"\\s*:\\s*\"([^\"]*)\""); if (m.Success && m.Groups[1].Value.Length > 0) c.tracker_pair_code = SecretProtector.Unprotect(U(m.Groups[1].Value));
                     m = Regex.Match(t, "\"tracker_device_id\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.tracker_device_id = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"tracker_token_protected\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.tracker_token_protected = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"laptop_tracker_exe\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.laptop_tracker_exe = U(m.Groups[1].Value);
@@ -2426,6 +2819,15 @@ namespace UssdApp
                     m = Regex.Match(t, "\"relay_media\"\\s*:\\s*(true|false)"); if (m.Success) c.relay_media = m.Groups[1].Value == "true";
                     m = Regex.Match(t, "\"relay_port_map\"\\s*:\\s*(true|false)"); if (m.Success) c.relay_port_map = m.Groups[1].Value == "true";
                     m = Regex.Match(t, "\"relay_tls\"\\s*:\\s*(true|false)"); if (m.Success) c.relay_tls = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"require_relay_tls\"\\s*:\\s*(true|false)"); if (m.Success) c.require_relay_tls = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"mifi_fallback\"\\s*:\\s*(true|false)"); if (m.Success) c.mifi_fallback = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"mifi_fallback_relay\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.mifi_fallback_relay = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"mifi_fallback_require_tls\"\\s*:\\s*(true|false)"); if (m.Success) c.mifi_fallback_require_tls = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"wifi_mode\"\\s*:\\s*(true|false)"); if (m.Success) c.wifi_mode = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"wifi_prompt\"\\s*:\\s*(true|false)"); if (m.Success) c.wifi_prompt = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"wifi_mesh\"\\s*:\\s*(true|false)"); if (m.Success) c.wifi_mesh = m.Groups[1].Value == "true";
+                    m = Regex.Match(t, "\"mesh_port\"\\s*:\\s*(\\d+)"); if (m.Success) { int mp; if (int.TryParse(m.Groups[1].Value, out mp) && mp > 0 && mp < 65536) c.mesh_port = mp; }
+                    m = Regex.Match(t, "\"sneakernet_folder\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.sneakernet_folder = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"theme\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.theme = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"display_name\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.display_name = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"stun_servers\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.stun_servers = U(m.Groups[1].Value);
@@ -2453,6 +2855,7 @@ namespace UssdApp
                     m = Regex.Match(t, "\"chat_bg_color\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.chat_bg_color = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"chat_bg_image\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.chat_bg_image = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"ai_api_key\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.ai_api_key = U(m.Groups[1].Value);
+                    m = Regex.Match(t, "\"ai_api_key_protected\"\\s*:\\s*\"([^\"]*)\""); if (m.Success && m.Groups[1].Value.Length > 0) c.ai_api_key = SecretProtector.Unprotect(U(m.Groups[1].Value));
                     m = Regex.Match(t, "\"ai_model\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.ai_model = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"ai_endpoint\"\\s*:\\s*\"([^\"]*)\""); if (m.Success) c.ai_endpoint = U(m.Groups[1].Value);
                     m = Regex.Match(t, "\"ai_enabled\"\\s*:\\s*(true|false)"); if (m.Success) c.ai_enabled = m.Groups[1].Value == "true";
@@ -2469,15 +2872,22 @@ namespace UssdApp
         {
             string json = "{\n" +
                 "  \"mifi_ip\": \"" + J(mifi_ip) + "\",\n" +
+                "  \"mifi_ip_manual\": \"" + J(mifi_ip_manual) + "\",\n" +
+                "  \"mifi_ip_auto\": " + (mifi_ip_auto ? "true" : "false") + ",\n" +
+                "  \"gps_port\": \"" + J(gps_port) + "\",\n" +
+                "  \"pcb_port\": \"" + J(pcb_port) + "\",\n" +
+                "  \"ports_auto\": " + (ports_auto ? "true" : "false") + ",\n" +
                 "  \"com_port\": \"" + J(com_port) + "\",\n" +
                 "  \"baud\": \"" + J(baud) + "\",\n" +
                 "  \"use_serial\": " + (use_serial ? "true" : "false") + ",\n" +
                 "  \"auto_connect\": " + (auto_connect ? "true" : "false") + ",\n" +
                 "  \"virtual_number\": \"" + J(virtual_number) + "\",\n" +
-                "  \"number_token\": \"" + J(number_token) + "\",\n" +
+                "  \"number_token\": \"\",\n" +
+                "  \"number_token_protected\": \"" + J(SecretProtector.Protect(number_token)) + "\",\n" +
                 "  \"relay_server\": \"" + J(relay_server) + "\",\n" +
                 "  \"tracker_server\": \"" + J(tracker_server) + "\",\n" +
-                "  \"tracker_pair_code\": \"" + J(tracker_pair_code) + "\",\n" +
+                "  \"tracker_pair_code\": \"\",\n" +
+                "  \"tracker_pair_code_protected\": \"" + J(SecretProtector.Protect(tracker_pair_code)) + "\",\n" +
                 "  \"tracker_device_id\": \"" + J(tracker_device_id) + "\",\n" +
                 "  \"tracker_token_protected\": \"" + J(tracker_token_protected) + "\",\n" +
                 "  \"laptop_tracker_exe\": \"" + J(laptop_tracker_exe) + "\",\n" +
@@ -2487,6 +2897,15 @@ namespace UssdApp
                 "  \"relay_media\": " + (relay_media ? "true" : "false") + ",\n" +
                 "  \"relay_port_map\": " + (relay_port_map ? "true" : "false") + ",\n" +
                 "  \"relay_tls\": " + (relay_tls ? "true" : "false") + ",\n" +
+                "  \"require_relay_tls\": " + (require_relay_tls ? "true" : "false") + ",\n" +
+                "  \"mifi_fallback\": " + (mifi_fallback ? "true" : "false") + ",\n" +
+                "  \"mifi_fallback_relay\": \"" + J(mifi_fallback_relay) + "\",\n" +
+                "  \"mifi_fallback_require_tls\": " + (mifi_fallback_require_tls ? "true" : "false") + ",\n" +
+                "  \"wifi_mode\": " + (wifi_mode ? "true" : "false") + ",\n" +
+                "  \"wifi_prompt\": " + (wifi_prompt ? "true" : "false") + ",\n" +
+                "  \"wifi_mesh\": " + (wifi_mesh ? "true" : "false") + ",\n" +
+                "  \"mesh_port\": " + mesh_port + ",\n" +
+                "  \"sneakernet_folder\": \"" + J(sneakernet_folder) + "\",\n" +
                 "  \"theme\": \"" + J(theme) + "\",\n" +
                 "  \"display_name\": \"" + J(display_name) + "\",\n" +
                 "  \"stun_servers\": \"" + J(stun_servers) + "\",\n" +
@@ -2513,7 +2932,8 @@ namespace UssdApp
                 "  \"radio_carries\": " + (radio_carries ? "true" : "false") + ",\n" +
                 "  \"chat_bg_color\": \"" + J(chat_bg_color) + "\",\n" +
                 "  \"chat_bg_image\": \"" + J(chat_bg_image) + "\",\n" +
-                "  \"ai_api_key\": \"" + J(ai_api_key) + "\",\n" +
+                "  \"ai_api_key\": \"\",\n" +
+                "  \"ai_api_key_protected\": \"" + J(SecretProtector.Protect(ai_api_key)) + "\",\n" +
                 "  \"ai_model\": \"" + J(ai_model) + "\",\n" +
                 "  \"ai_endpoint\": \"" + J(ai_endpoint) + "\",\n" +
                 "  \"ai_enabled\": " + (ai_enabled ? "true" : "false") + ",\n" +
@@ -2624,6 +3044,7 @@ namespace UssdApp
     //   --relay-port-map  (with --serve) ask the router to forward the relay's port and
     //                 advertise the public address it reports. Off unless said.
     //   --relay-tls    (with --serve) require TLS 1.2 and a valid relay_tls.pfx in --home.
+    //   --require-relay-tls  refuse cleartext relay client addresses; use tls:// or ssl://.
     //   --map-media-port  (a caller) also ask for the UDP forward to the media port, which
     //                 is the one a direct call needs; a TCP relay forward does not help it.
     //   --home=<dir>   put every user file (identity, peers, chats, config) there
@@ -2632,6 +3053,8 @@ namespace UssdApp
     //   --tracker-heartbeat [--tracker-device=<id>] [--tracker-lat=<n> --tracker-lng=<n>] [--tracker-source=<tag>]
     //   --tracker-lost-on/--tracker-lost-off [--tracker-device=<id>]
     //   --agent  [--gui=<exe>] [--agent-timeout=<sec>]   always-awake listener (C1)
+    //   --parent-pid=<pid>  internal: window that just handed off; agent waits for
+    //                       that process to exit before taking the relay slot.
     public static class Cli
     {
         public static string NumberOverride;
@@ -2645,6 +3068,7 @@ namespace UssdApp
         public static bool Agent;
         public static string GuiOverride;
         public static int AgentTimeoutSeconds;
+        public static int AgentParentPid;
         // A relay node with no window: --serve. Hosting a relay currently means
         // keeping a desktop session open with a WPF tree alive for weeks, which
         // is the wrong shape for the node everybody else registers with. These
@@ -2661,6 +3085,8 @@ namespace UssdApp
         // shared infrastructure and fails on networks that never offered it.
         public static bool PortMapOverride;
         public static bool RelayTls;
+        // Client-side TLS requirement. Distinct from RelayTls (hosting a TLS relay).
+        public static bool RequireRelayTls;
         // Ask the router for a UDP forward to this machine's media port, so a call can
         // arrive directly instead of only through a relay. Separate from --relay-port-map
         // because a caller and a host are different machines with different needs.
@@ -2677,6 +3103,9 @@ namespace UssdApp
         // anything: the relay directory already carries your address to a peer.
         public static bool RelayMedia;
         public static bool AnswerMode;
+        // WiFi-mesh hop port. Lets three processes on one PC (the mesh e2e)
+        // or two instances share a machine without every one binding 45676.
+        public static int MeshPortOverride;
         // Find a relay from relays.seed instead of being told one. Kept explicit
         // rather than automatic: quietly connecting to a server the user never chose,
         // in a GUI they can see, is the thing this project has been burned by before.
@@ -2710,6 +3139,11 @@ namespace UssdApp
                     int ats;
                     if (int.TryParse(a.Substring(16), out ats) && ats > 0) AgentTimeoutSeconds = Math.Min(ats, 86400);
                 }
+                else if (a.StartsWith("--parent-pid="))
+                {
+                    int pp;
+                    if (int.TryParse(a.Substring(13), out pp) && pp > 0) AgentParentPid = pp;
+                }
                 else if (a.StartsWith("--watch="))
                 {
                     int ws;
@@ -2724,6 +3158,11 @@ namespace UssdApp
                 {
                     int p;
                     if (int.TryParse(a.Substring(7), out p) && p > 0 && p < 65536) PortOverride = p;
+                }
+                else if (a.StartsWith("--mesh-port="))
+                {
+                    int mp;
+                    if (int.TryParse(a.Substring(12), out mp) && mp > 0 && mp < 65536) MeshPortOverride = mp;
                 }
                 else if (a == "--host") HostOverride = true;
                 else if (a == "--no-host") HostOverride = false;
@@ -2742,6 +3181,7 @@ namespace UssdApp
                 else if (a == "--relay-carry-mail") { CarryMailOverride = true; Serve = true; }
                 else if (a == "--relay-port-map") { PortMapOverride = true; Serve = true; }
                 else if (a == "--relay-tls") { RelayTls = true; Serve = true; }
+                else if (a == "--require-relay-tls") { RequireRelayTls = true; }
                 else if (a == "--map-media-port") { MapMediaPort = true; }
                 else if (a.StartsWith("--release-number=")) { ReleaseNumberOverride = a.Substring(17).Trim(); Serve = true; }
                 else if (a.StartsWith("--call=")) { CallNumber = a.Substring(7).Trim(); }
@@ -2825,12 +3265,18 @@ namespace UssdApp
                 bool ok = ExecuteTrackerActions(mine);
                 return ok ? 0 : 5;
             }
-            if (string.IsNullOrEmpty(addr) && !Cli.BootstrapRelay)
-            { Console.WriteLine("HEADLESS FAIL: no relay (--relay=host:port), or --bootstrap to try relays.seed"); return 2; }
+            bool wifiMesh = c.wifi_mode && c.wifi_mesh;   // no relay needed when mesh is on
+            if (string.IsNullOrEmpty(addr) && !Cli.BootstrapRelay && !wifiMesh)
+            { Console.WriteLine("HEADLESS FAIL: no relay (--relay=host:port), or --bootstrap to try relays.seed, or wifi_mode+wifi_mesh"); return 2; }
+            bool requireRelayTls = Cli.RequireRelayTls || c.require_relay_tls;
+            if (!string.IsNullOrEmpty(addr) && !RelayClient.TlsAllowed(addr, requireRelayTls))
+            { Console.WriteLine("HEADLESS FAIL: --require-relay-tls needs tls://host:port or ssl://host:port"); return 2; }
 
             VoipService v = new VoipService();
             v.MyNumber = mine;
+            v.MeshPort = Cli.MeshPortOverride > 0 ? Cli.MeshPortOverride : c.mesh_port;
             v.NumberToken = (c.number_token != null) ? c.number_token : "";
+            v.RequireRelayTls = requireRelayTls;
             // A headless call must be drivable over the relay as well as by the shortest
             // route, or "works where UDP is blocked" stays an assumption nobody tested.
             v.ForceRelayedMedia = Cli.RelayMedia;
@@ -2854,14 +3300,21 @@ namespace UssdApp
 
             if (string.IsNullOrEmpty(addr))
             {
-                Say("BOOTSTRAP no relay given - checking relays.seed (" + VoipService.SeedPath + ")");
-                if (!v.TryBootstrapRelay())
+                if (wifiMesh)
                 {
-                    Say("BOOTSTRAP FAIL: no entry answered as itself. Nothing was registered anywhere.");
-                    v.DisableRelay();
-                    return 4;
+                    // no relay; mesh discovery + hops carry it
                 }
-                addr = v.BootstrappedFrom;
+                else
+                {
+                    Say("BOOTSTRAP no relay given - checking relays.seed (" + VoipService.SeedPath + ")");
+                    if (!v.TryBootstrapRelay())
+                    {
+                        Say("BOOTSTRAP FAIL: no entry answered as itself. Nothing was registered anywhere.");
+                        v.DisableRelay();
+                        return 4;
+                    }
+                    addr = v.BootstrappedFrom;
+                }
             }
             else v.EnableRelay(addr);
             DateTime ready = DateTime.Now.AddSeconds(20);
@@ -2871,12 +3324,49 @@ namespace UssdApp
                               " relay=" + addr + " connected=" + v.RelayReady +
                               " relay_trust=" + (v.Relay == null ? "n/a" : v.Relay.RelayTrust) +
                               " relay_key=" + (v.Relay == null || string.IsNullOrEmpty(v.Relay.RelayFingerprint) ? "none" : v.Relay.RelayFingerprint));
-            if (!v.RelayReady) { v.DisableRelay(); return 3; }
+            if (!v.RelayReady && !wifiMesh) { v.DisableRelay(); return 3; }
             if (Cli.TrackerRequested)
                 ExecuteTrackerActions(mine);
 
             bool sent = false;
             string to = "";
+            if (wifiMesh)
+            {
+                try { v.Start(); v.EnableWifiMesh(true); } catch { }
+                if (!string.IsNullOrEmpty(c.sneakernet_folder)) v.EnableDropFolder(c.sneakernet_folder);
+                // A live witness for a test: the mesh forms asynchronously, and
+                // without this line a script can only guess when it is ready.
+                // Prints every 4 s; the final line at exit carries the totals.
+                Thread meshWatch = new Thread(delegate()
+                {
+                    while (true) { Thread.Sleep(4000); try { MeshLine(v); } catch { } }
+                });
+                meshWatch.IsBackground = true;
+                meshWatch.Name = "MeshHeadlessReport";
+                meshWatch.Start();
+            }
+            // Discovery is asynchronous. A headless mesh-only run waits for the
+            // route it is about to use instead of sending into an empty table -
+            // polling the live table, not sleeping a fixed guess.
+            if (wifiMesh)
+            {
+                string meshTarget = null;
+                if (Cli.SendSpec != null && Cli.SendSpec.Length > 0)
+                {
+                    int mb = Cli.SendSpec.IndexOf('|');
+                    meshTarget = (mb < 0 ? Cli.SendSpec : Cli.SendSpec.Substring(0, mb)).Trim();
+                }
+                else if (Cli.CallNumber != null && Cli.CallNumber.Length > 0)
+                    meshTarget = Cli.CallNumber.Trim();
+                if (!string.IsNullOrEmpty(meshTarget))
+                {
+                    DateTime wend = DateTime.Now.AddSeconds(25);
+                    while (DateTime.Now < wend && !v.WifiMesh.HasRoute(meshTarget))
+                        Thread.Sleep(250);
+                    Console.WriteLine("MESH wait target=#" + meshTarget +
+                        " route=" + v.WifiMesh.HasRoute(meshTarget));
+                }
+            }
             if (Cli.SendSpec != null && Cli.SendSpec.Length > 0)
             {
                 int bar = Cli.SendSpec.IndexOf('|');
@@ -2913,6 +3403,8 @@ namespace UssdApp
                 // so the whole stack comes up here rather than the call being faked.
                 try { v.Start(); }
                 catch (Exception ex) { Console.WriteLine("CALL could not start the voip stack: " + ex.Message); }
+                if (!string.IsNullOrEmpty(c.sneakernet_folder)) v.EnableDropFolder(c.sneakernet_folder);
+                if (wifiMesh) v.EnableWifiMesh(true);
                 // A caller on a home network is the machine that needs the UDP forward:
                 // without one, the public address it announces is a port nobody reaches.
                 // Asked before dialling, so the address is already known when the peer
@@ -3078,7 +3570,7 @@ namespace UssdApp
                 // verified= says the far end proved whose key it is.
                 Console.WriteLine("CALL state incall=" + incallNow + " video=" + v.VideoCall +
                     " encrypted=" + enc + " verified=" + verified +
-                    " path=" + (v.Media.RelayActive ? "relayed" : "direct") +
+                    " path=" + (v.ViaWifiMesh ? "mesh" : (v.Media.RelayActive ? "relayed" : "direct")) +
                     " route=" + mediaRoute + " pair=" + mediaPair + " from=" + mediaFrom +
                     " tx_frames=" + v.Media.TxFrames + " rx_frames=" + v.Media.RxFrames +
                     " rx_bytes=" + v.Media.RxBytes +
@@ -3090,6 +3582,7 @@ namespace UssdApp
                     " (frames left and arrived through the AES-CTR path, and the far end" +
                     " proved its identity key; audio quality is not asserted by this -" +
                     " that needs two people and two speakers)");
+                MeshLine(v);
                 v.DisableRelay();
                 return ok ? 0 : 1;
             }
@@ -3112,12 +3605,29 @@ namespace UssdApp
             Console.WriteLine("ROUTES " + via.Trim());
             Console.WriteLine("RESULT sent=" + sent + " sealedSession=" + (locked ? "locked" : "not established") +
                               " inbound=" + (gotText == null ? "none" : "from #" + gotFrom + ": " + gotText));
+            MeshLine(v);
             v.DisableRelay();
             return (Cli.SendSpec == null || Cli.SendSpec.Length == 0) || sent ? 0 : 1;
         }
 
+        // One line a test can read: what the mesh actually did. Printed at exit
+        // in headless mode, where there is no window to show the details card.
+        // `del` counts payloads whose onion END was ours; `fwd`/`mfwd` are the
+        // hop work this device did for somebody else.
+        private static void MeshLine(VoipService v)
+        {
+            if (v == null || v.WifiMesh == null) return;
+            Console.WriteLine("MESH enabled=" + v.WifiMesh.Enabled +
+                " ready=" + v.WifiMesh.Ready +
+                " port=" + v.MeshPort +
+                " peers=" + v.WifiMesh.PeerCount +
+                " fwd=" + v.WifiMesh.Forwarded +
+                " mfwd=" + v.WifiMesh.MediaForwarded +
+                " del=" + v.WifiMesh.Delivered +
+                " refused=" + v.WifiMesh.Refused);
+        }
+
         // ---- C1: the always-awake listener ----
-        //
         // Runs with no window at all: the GUI spends tens of seconds building
         // its visual tree before it can register, and holding a WPF tree alive
         // for days is the wrong shape for a background endpoint. The agent owns
@@ -3425,6 +3935,9 @@ namespace UssdApp
             string addr = Cli.RelayOverride != null ? Cli.RelayOverride : c.relay_server;
             if (string.IsNullOrEmpty(mine)) { Say("AGENT FAIL: no virtual number (--number=)"); return 2; }
             if (string.IsNullOrEmpty(addr)) { Say("AGENT FAIL: no relay (--relay=host:port)"); return 2; }
+            bool requireRelayTls = Cli.RequireRelayTls || c.require_relay_tls;
+            if (!RelayClient.TlsAllowed(addr, requireRelayTls))
+            { Say("AGENT FAIL: --require-relay-tls needs tls://host:port or ssl://host:port"); return 2; }
             string gui = FindGui();
             if (gui == null)
             { Say("AGENT FAIL: no window exe to wake (use --gui=<path>)"); return 4; }
@@ -3432,7 +3945,10 @@ namespace UssdApp
             // A second listener is only useful when there is no window to receive
             // traffic. Taking the relay slot from an open window and then giving it
             // back produces a ping-pong that drops its chat for tens of seconds, so
-            // hand over before registering anything. The window keeps its socket.
+            // hand over before registering anything. The window that launched this
+            // agent is already in its exit path: its cleanup watchdog holds the
+            // exe lock for a couple more seconds, and it must NOT count as the
+            // live window this guard protects. Any other window in the folder does.
             string installDir = "";
             try { installDir = Path.GetDirectoryName(Path.GetFullPath(gui)); } catch { }
             if (installDir.Length > 0)
@@ -3441,6 +3957,7 @@ namespace UssdApp
                 {
                     try
                     {
+                        if (Cli.AgentParentPid > 0 && win.Id == Cli.AgentParentPid) continue;
                         string winDir = Path.GetDirectoryName(Path.GetFullPath(win.MainModule.FileName));
                         if (string.Equals(winDir, installDir, StringComparison.OrdinalIgnoreCase))
                         {
@@ -3456,6 +3973,7 @@ namespace UssdApp
             VoipService v = new VoipService();
             v.MyNumber = mine;
             v.NumberToken = (c.number_token != null) ? c.number_token : "";
+            v.RequireRelayTls = requireRelayTls;
             string dn = (c.display_name != null) ? c.display_name.Trim() : "";
             v.LocalName = dn.Length > 0 ? dn : Environment.MachineName;
             v.Log += delegate(string s) { Say("log: " + s); };
@@ -3632,6 +4150,15 @@ namespace UssdApp
         private readonly List<SmsMessage> _inbox = new List<SmsMessage>();
         private readonly List<SmsCode> _codes = new List<SmsCode>();
 
+        // WiFi/MiFi alternate-choice state (session scoped; config in AppConfig).
+        private Border _wifiBanner;
+        private TextBlock _wifiBannerText;
+        private string _wifiUssdReason = "";                 // raw MifiApi.Probe text
+        private WifiMode.UssdSupport _wifiUssdSupport = WifiMode.UssdSupport.Unknown;
+        private bool _wifiDialerInactive;
+        private bool _wifiPromptShown;                       // at most one popup per run
+        private readonly List<string> _pendingFreq = new List<string>(); // raw FREQ| frames
+
         private CallState _call = CallState.Idle;
         private string _peer = "";
         private DateTime _callStart;
@@ -3709,7 +4236,11 @@ namespace UssdApp
         private TextBox _txtRelay;           // relay server address host:port
         private CheckBox _chkHostCalls;      // host the call server on this PC
         private CheckBox _chkRelayMedia;     // force a call's media onto the relay
+        private CheckBox _chkMifiFallback;   // opt in to the MiFi/Wi-Fi fallback route
+        private TextBox _txtMifiFallbackRelay; // optional second relay for that route
+        private CheckBox _chkMifiFallbackTls; // require TLS on the fallback relay socket
         private CheckBox _chkPortMap;        // ask the router to forward the relay port
+        private CheckBox _chkFirewallRule;   // explicit opt-in for the Windows Firewall rule
         private TextBlock _relayTrustText;   // which key the relay in front of us showed
         private TextBox _txtMyNumber;        // this device's virtual number
         private TextBlock _appIdText;        // "Your App ID" chip on the dialer
@@ -3873,6 +4404,9 @@ namespace UssdApp
         private string _mifiProbe = null;          // cached MifiApi.Probe() result
         private DateTime _mifiProbeTime = DateTime.MinValue;
         private TextBox _txtMifiIp, _txtCode;
+        private CheckBox _chkMifiAuto, _chkPortsAuto;
+        private TextBlock _autoDetectText;
+        private bool _suppressAutoDetectEvents;
         private ComboBox _comboCarrier;
         private TextBox _txtUssdResp, _txtUssdReply;
         private WrapPanel _ussdChips;
@@ -3943,8 +4477,10 @@ namespace UssdApp
         private string _laptopTrackerApk;
         private Process _laptopTrackerProcess;
         private TrackerWindowHost _laptopTrackerHost;
-        // Launched apps take over the whole Apps page instead of appearing in a
-        // 220px strip at the bottom. These hold the page pieces to hide/restore.
+        // Launched apps take over the whole content panel instead of appearing
+        // in a 220px strip inside the Apps card. The overlay is a direct child
+        // of _contentHost so it inherits the full header/sidebar/status frame.
+        private Border _appsPageCard;
         private Border _appsTrackerPanel;
         private TextBlock _appsTrackerState;
         private readonly List<UIElement> _appsNormalChrome = new List<UIElement>();
@@ -4253,8 +4789,8 @@ namespace UssdApp
                             Log("Connection card copied! Send it to your mate (paste in chat/email/WhatsApp).", BrushSuccess);
                             if (seedLine.Length > 0)
                                 Log("SEED LINE for relays.seed:  " + seedLine, BrushAccent);
-                            // Open firewall
-                            try { ConnectionHelper.EnsureFirewallRule(CallServer.DEFAULT_PORT); } catch { }
+                            // Hosting is an explicit action, but Windows Firewall is
+                            // still changed only from its own opt-in checkbox.
                         };
                         t.Start();
                     }
@@ -4571,6 +5107,7 @@ namespace UssdApp
             {
                 _voip = new VoipService();
                 _voip.MyNumber = _myNumber ?? "";
+                if (_cfg != null) _voip.MeshPort = _cfg.mesh_port;
                 // Show our configured display name to peers (falls back to the
                 // machine name); carried in INVITE/ACCEPT for the caller list,
                 // history and incoming-call overlays.
@@ -4713,14 +5250,28 @@ namespace UssdApp
                     });
                 };
                 _voip.DtmfReceived += delegate(string d) { Dispatcher.BeginInvoke((Action)delegate { ToneSynth.PlayDtmf(d); }); };
-                _voip.ChatReceived += delegate(string f, string t) { Dispatcher.BeginInvoke((Action)delegate { Hang.Trace("chat: relay in from #" + f); ChatInbound(f, t); }); };
-                // ── RCMD: remote control commands from trusted peers ──────
+                _voip.ChatReceived += delegate(string f, string t)
+                {
+                    // Control frames are not chat. They must never reach chat
+                    // history, unread badges or toasts, even for a peer that is
+                    // sending a forged result.
+                    if (IsControlRelayFrame(t)) return;
+                    Dispatcher.BeginInvoke((Action)delegate { Hang.Trace("chat: relay in from #" + f); ChatInbound(f, t); });
+                };
+                // ── RCMD: remote control requests/results from a peer. The
+                // execution gate is the local consent dialog, not a trust list.
                 _voip.ChatReceived += delegate(string f, string raw)
                 {
                     if (raw != null && raw.StartsWith("RCMD|"))
                         Dispatcher.BeginInvoke((Action)delegate { HandleRemoteCommand(f, raw); });
                     else if (raw != null && raw.StartsWith("RCMD_RES|"))
                         Dispatcher.BeginInvoke((Action)delegate { HandleRemoteResult(f, raw); });
+                    else if (raw != null && raw.StartsWith("PRESENCE|"))
+                        Dispatcher.BeginInvoke((Action)delegate { HandlePresenceMessage(f, raw); });
+                    else if (WifiMode.IsRequest(raw))
+                        Dispatcher.BeginInvoke((Action)delegate { HandleFriendRequest(f, raw); });
+                    else if (WifiMode.IsResponse(raw))
+                        Dispatcher.BeginInvoke((Action)delegate { HandleFriendResponse(f, raw); });
                 };
                 // ── Advanced signal handlers ──────────────────────────────
                 _voip.ChatReadReceived += delegate(string f, long ts) { Dispatcher.BeginInvoke((Action)delegate { ChatMarkDelivered(f); }); };
@@ -4799,6 +5350,14 @@ namespace UssdApp
                 _voipAudio.LogLine += delegate(string s) { Log("Audio: " + s, BrushGray); };
                 _voip.DirectoryChanged += delegate { Dispatcher.BeginInvoke((Action)delegate { RefreshPeerList(); }); };
                 _voip.Start();
+                // Shared-folder (sneakernet) last resort: inert unless the user
+                // named a folder. It only ever carries already-sealed mail, and
+                // LineOut asks it only after every live path refused.
+                if (_cfg != null && !string.IsNullOrEmpty(_cfg.sneakernet_folder))
+                {
+                    try { _voip.EnableDropFolder(_cfg.sneakernet_folder); }
+                    catch (Exception ex) { Log("Sneakernet: " + ex.Message, BrushGray); }
+                }
                 ApplyCallSettings();
                 UpdateVoipButtons();
             }
@@ -4827,7 +5386,11 @@ namespace UssdApp
                         if (!_bgRunning) break;
                         // Re-apply relay settings if the VoIP service is not connected
                         bool relayOk = _voip != null && _voip.RelayReady;
-                        if (!relayOk && _voip != null && _cfg != null && !string.IsNullOrEmpty(_cfg.relay_server))
+                        // A MiFi/Wi-Fi interface is a fallback transport, not a new
+                        // relay: ask it only after the normal paths have failed.
+                        CheckMifiFallback();
+                        if (!relayOk && _activeMifiRelay.Length == 0 && _voip != null &&
+                            _cfg != null && !string.IsNullOrEmpty(_cfg.relay_server))
                         {
                             Hang.Trace("bgSvc: relay down, reconnecting...");
                             Dispatcher.BeginInvoke((Action)delegate
@@ -5130,6 +5693,22 @@ namespace UssdApp
         // With no relay typed in, the app tries the relays.seed list - the one line a
         // friend can paste - before it gives up on reaching anyone off this network.
         private volatile bool _bootstrapping;
+        // Set only by the MiFi fallback watchdog. ApplyCallSettings uses these
+        // instead of the typed relay for as long as the fallback is active, so
+        // one decision is visible to dialling, chat and the route table alike.
+        private string _activeMifiRelay = "";
+        private string _activeMifiBind = "";
+        private string _mifiFallbackLastWhy = "";
+        private DateTime _mifiFallbackSetAt = DateTime.MinValue;
+
+        private void ClearMifiFallback()
+        {
+            _activeMifiRelay = "";
+            _activeMifiBind = "";
+            _mifiFallbackLastWhy = "";
+            _mifiFallbackSetAt = DateTime.MinValue;
+        }
+
         private void ApplyCallSettings()
         {
             if (_voip == null) return;
@@ -5145,7 +5724,9 @@ namespace UssdApp
                         if (_txtRelay != null) _txtRelay.Text = relay;
                     }
                 }
-                string addr = _txtRelay != null ? _txtRelay.Text.Trim() : "";
+                bool onMifi = _activeMifiRelay.Length > 0;
+                string addr = onMifi ? _activeMifiRelay
+                                     : (_txtRelay != null ? _txtRelay.Text.Trim() : "");
                 // The STUN list the user can edit, handed to the thing that uses it.
                 // This was a settings box that changed nothing: the query below had
                 // Google's host written into it, so an ISP that blocks that one had no
@@ -5154,6 +5735,7 @@ namespace UssdApp
                 // Same rule as the STUN list above: a setting has to reach the thing
                 // that acts on it, or the tick box is a lie with a nicer shape.
                 try { _voip.ForceRelayedMedia = Cli.RelayMedia || (_cfg != null && _cfg.relay_media); } catch { }
+                _voip.RequireRelayTls = Cli.RequireRelayTls || (_cfg != null && _cfg.require_relay_tls);
                 UpdateRelayTrustChip();
                 if (addr.Length == 0)
                 {
@@ -5229,12 +5811,96 @@ namespace UssdApp
                 }
                 else
                 {
-                    _voip.EnableRelay(addr);
-                    // Flush any queued messages now that relay is connected
-                    Dispatcher.BeginInvoke((Action)delegate { FlushOutbox(); });
+                    if (!RelayClient.TlsAllowed(addr, _voip.RequireRelayTls))
+                    {
+                        _voip.DisableRelay();
+                        Log("Relay refused: TLS is required for relay clients. Use tls://host:port or ssl://host:port; no socket was opened.", BrushWarn);
+                    }
+                    else
+                    {
+                        _voip.EnableRelay(addr, onMifi ? _activeMifiBind : "");
+                        // Flush any queued messages now that relay is connected
+                        Dispatcher.BeginInvoke((Action)delegate { FlushOutbox(); });
+                    }
                 }
             }
             catch (Exception ex) { Log("Relay setup error: " + ex.Message, BrushError); }
+        }
+
+        // Called by the 30 s connectivity watcher. It only decides; ApplyCallSettings
+        // is the single place that actually changes the relay socket. No interface
+        // is touched unless the user opted in, the primary relay is not registered,
+        // there is no LAN peer, and the configured MiFi gateway answers.
+        private void CheckMifiFallback()
+        {
+            try
+            {
+                if (_voip == null || _cfg == null) return;
+                if (!_cfg.mifi_fallback)
+                {
+                    if (_activeMifiRelay.Length > 0)
+                        Dispatcher.BeginInvoke((Action)delegate { ClearMifiFallback(); ApplyCallSettings(); });
+                    return;
+                }
+                if (_activeMifiRelay.Length > 0 && _voip.RelayReady) return;   // fallback worked; leave it alone
+                if (_activeMifiRelay.Length > 0 && !_voip.RelayReady &&
+                    (DateTime.Now - _mifiFallbackSetAt).TotalSeconds > 20)
+                {
+                    // A fallback that never registered is not a fallback, it is a
+                    // dead end. Return to the configured relay and let the next
+                    // beat decide again instead of pinning the app to a dead NIC.
+                    Dispatcher.BeginInvoke((Action)delegate
+                    {
+                        ClearMifiFallback();
+                        ApplyCallSettings();
+                        Log("MiFi route: the fallback relay did not register; returning to the configured relay.", BrushWarn);
+                    });
+                    return;
+                }
+                if (_voip.RelayReady || _voip.LanPeersCount > 0) return;
+
+                string mifiIp = EffectiveMifiIp();
+                string gateway = MifiRoute.GatewayHost(mifiIp);
+                string nic;
+                string localIp = MifiRoute.LocalIpForGateway(gateway, out nic);
+                bool reachable = MifiRoute.GatewayReachable(mifiIp, 3000);
+                string primary = _txtRelay != null ? _txtRelay.Text.Trim() : (_cfg.relay_server ?? "");
+                MifiRoute.Decision d = MifiRoute.Decide(true, false, false, reachable,
+                    primary, _cfg.mifi_fallback_relay, localIp, gateway, nic,
+                    _cfg.mifi_fallback_require_tls || _voip.RequireRelayTls);
+                if (!d.Use)
+                {
+                    if (_mifiFallbackLastWhy != d.Why)
+                    {
+                        _mifiFallbackLastWhy = d.Why;
+                        if (_activeMifiRelay.Length == 0)
+                        {
+                            string why = d.Why;
+                            Dispatcher.BeginInvoke((Action)delegate { Log("MiFi route: " + why + ".", BrushGray); });
+                        }
+                    }
+                    return;
+                }
+                if (_activeMifiRelay == d.Address && _activeMifiBind == d.LocalIp) return;
+                Dispatcher.BeginInvoke((Action)delegate
+                {
+                    _activeMifiRelay = d.Address;
+                    _activeMifiBind = d.LocalIp;
+                    _mifiFallbackSetAt = DateTime.Now;
+                    _mifiFallbackLastWhy = d.Why;
+                    ApplyCallSettings();
+                    Log("MiFi route: " + d.Why, BrushAccent);
+                });
+            }
+            catch (Exception ex)
+            {
+                string detail = ex.Message;
+                if (_mifiFallbackLastWhy != detail)
+                {
+                    _mifiFallbackLastWhy = detail;
+                    Dispatcher.BeginInvoke((Action)delegate { Log("MiFi route check failed: " + detail, BrushWarn); });
+                }
+            }
         }
 
         // The standing answer to "is this server the one I chose", kept on the screen
@@ -7096,13 +7762,11 @@ namespace UssdApp
                 Visibility = visible ? Visibility.Visible : Visibility.Collapsed,
                 Child = sv
             };
-            try
-            {
-                card.Effect = System.Windows.Application.Current != null
-                    ? System.Windows.Application.Current.TryFindResource("CardShadow") as System.Windows.Media.Effects.Effect
-                    : null;
-            }
-            catch { }
+            // Elevation comes from the shared Theme token (retuned on every
+            // theme switch), so a card already on screen repaints when the
+            // user flips light/dark. The full-bleed dark workspaces are
+            // edge-to-edge and take no shadow.
+            if (!darkFullBleed) card.Effect = Theme.CardShadow;
             return card;
         }
 
@@ -7114,6 +7778,7 @@ namespace UssdApp
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // row 1: body
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });  // row 2: log (collapsed by default)
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // row 3: status bar
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });   // row 4: WiFi-mode banner (collapsed)
             Content = root;
 
             // ---------- Header bar — exact website match ----------
@@ -7247,6 +7912,8 @@ namespace UssdApp
                 ToolTip = "Application & AI Settings",
                 VerticalAlignment = VerticalAlignment.Center
             };
+            btnGear.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,
+                "Application & AI Settings");
             btnGear.Click += delegate { ShowSettingsDialog(); };
             DockPanel.SetDock(btnGear, Dock.Right);
             hd.Children.Add(btnGear);
@@ -7505,6 +8172,8 @@ namespace UssdApp
             body.Children.Add(_sidebar);
 
             _contentHost = new Grid { Background = BrushBg };
+            System.Windows.Automation.AutomationProperties.SetName(_contentHost, "USSD app content panel");
+            System.Windows.Automation.AutomationProperties.SetHelpText(_contentHost, "USSD app content panel");
             Grid.SetColumn(_contentHost, 1);
             body.Children.Add(_contentHost);
 
@@ -7563,6 +8232,7 @@ namespace UssdApp
                 // message box off-screen.
                 Border card = MakePageCard(pageGrids[i], i == 0, i != 2 && i != 3, i == 2 || i == 3);
                 _pages.Add(card);
+                if (i == 6) _appsPageCard = card;
                 _pageNames.Add(pageNames[i]);
                 _pageIcons.Add(pageIcons[i]);
                 _pageLabels.Add(pageNames[i]);
@@ -7671,6 +8341,7 @@ namespace UssdApp
                 nav.Children.Add(navBtn);
                 _navButtons.Add(navBtn);
             }
+            BuildEmbeddedAppOverlay();
             _pageIndex = 0;
             UpdateShellPageHeading();
             HighlightNav();
@@ -7824,6 +8495,41 @@ namespace UssdApp
             statusBar.Child = sd;
             Grid.SetRow(statusBar, 3);
             root.Children.Add(statusBar);
+
+            // WiFi/MiFi alternate-choice banner (row 4). Collapsed until the
+            // user opts in; it always offers the way back to cellular.
+            _wifiBannerText = new TextBlock
+            {
+                Text = "WiFi mode is on - cellular services are down. Calls, chat and video work on this network.",
+                Foreground = BrushFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            Button wifiDetails = MakeButton("WiFi details");
+            wifiDetails.Margin = new Thickness(6, 0, 0, 0);
+            wifiDetails.Click += delegate { ShowWifiDetails(); };
+            Button wifiBack = MakeButton("Switch back to cellular");
+            wifiBack.Margin = new Thickness(6, 0, 0, 0);
+            wifiBack.Click += delegate { SwitchOffWifiMode(); };
+            DockPanel wifiDock = new DockPanel { LastChildFill = true };
+            DockPanel.SetDock(wifiDetails, Dock.Right);
+            DockPanel.SetDock(wifiBack, Dock.Right);
+            wifiDock.Children.Add(wifiDetails);
+            wifiDock.Children.Add(wifiBack);
+            wifiDock.Children.Add(_wifiBannerText);
+            _wifiBanner = new Border
+            {
+                Background = Theme.AccentSoft,
+                BorderBrush = Theme.Warn,
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Padding = new Thickness(12, 8, 12, 8),
+                Visibility = Visibility.Collapsed,
+                Child = wifiDock
+            };
+            System.Windows.Automation.AutomationProperties.SetName(_wifiBanner, "WiFi mode banner");
+            Grid.SetRow(_wifiBanner, 4);
+            root.Children.Add(_wifiBanner);
         }
 
         // Style lookup helper (Application resources, null-safe before init).
@@ -8267,7 +8973,12 @@ namespace UssdApp
             {
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine("\uD83D\uDCBB System Telemetry:");
-                sb.AppendLine("  Hostname: " + System.Net.Dns.GetHostName());
+                sb.AppendLine("  Hostname: " + NetworkDiscovery.HostName());
+                sb.AppendLine("  Network: " + NetworkDiscovery.Describe());
+                sb.AppendLine("  MiFi gateway in use: " + (string.IsNullOrEmpty(EffectiveMifiIp()) ? "none" : EffectiveMifiIp()));
+                AppConfig cfg = _cfg ?? AppConfig.Load();
+                sb.AppendLine("  GPS port candidate: " + (string.IsNullOrEmpty(cfg.gps_port) ? "none" : cfg.gps_port));
+                sb.AppendLine("  PCB/serial candidate: " + (string.IsNullOrEmpty(cfg.pcb_port) ? "none" : cfg.pcb_port));
                 sb.AppendLine("  OS: " + Environment.OSVersion.VersionString);
                 sb.AppendLine("  Uptime: " + (Environment.TickCount / 60000) + " minutes");
                 sb.AppendLine("  Processors: " + Environment.ProcessorCount);
@@ -8816,62 +9527,8 @@ namespace UssdApp
                 Margin = new Thickness(6, 0, 6, 6)
             };
 
-            // Launched apps open as a full-page panel with their own title bar.
-            // The old version lived in row 3 with MinHeight=220, so the app ran
-            // in a thin strip under the module grid while the page it replaced
-            // stayed visible above it.
-            Border trackerPanel = new Border
-            {
-                Background = Theme.Card,
-                BorderBrush = Theme.CardBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(14),
-                ClipToBounds = true,
-                Visibility = Visibility.Collapsed
-            };
-            Grid trackerShell = new Grid();
-            trackerShell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            trackerShell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-            Border trackerBar = new Border
-            {
-                Background = Theme.Chrome,
-                BorderBrush = Theme.CardBorder,
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(10, 8, 12, 8)
-            };
-            DockPanel trackerBarRow = new DockPanel { LastChildFill = true };
-            Button trackerBack = MakeButton("\u2190  Back to Apps");
-            trackerBack.Padding = new Thickness(14, 5, 14, 5);
-            trackerBack.VerticalAlignment = VerticalAlignment.Center;
-            trackerBack.Click += delegate { ShowAppsEmbeddedPanel(false); };
-            DockPanel.SetDock(trackerBack, Dock.Left);
-            trackerBarRow.Children.Add(trackerBack);
-            _appsTrackerState = new TextBlock
-            {
-                Text = "Laptop Tracker",
-                Foreground = BrushFg,
-                FontSize = 13,
-                FontWeight = FontWeights.Bold,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(12, 0, 0, 0)
-            };
-            trackerBarRow.Children.Add(_appsTrackerState);
-            trackerBar.Child = trackerBarRow;
-            Grid.SetRow(trackerBar, 0);
-            trackerShell.Children.Add(trackerBar);
-
-            Border trackerSurface = new Border { Background = BrushBg, ClipToBounds = true };
-            _laptopTrackerHost = new TrackerWindowHost();
-            trackerSurface.Child = _laptopTrackerHost;
-            Grid.SetRow(trackerSurface, 1);
-            trackerShell.Children.Add(trackerSurface);
-
-            trackerPanel.Child = trackerShell;
-            Grid.SetRow(trackerPanel, 0);
-            Grid.SetRowSpan(trackerPanel, 6);
-            g.Children.Add(trackerPanel);
-            _appsTrackerPanel = trackerPanel;
+            // Launched apps are hosted by BuildEmbeddedAppOverlay() as a direct
+            // child of _contentHost, not inside this card's padding and scroller.
 
             List<Border> cards = new List<Border>();
             UniformGrid grid = new UniformGrid { Columns = 3, Rows = 2 };
@@ -8919,12 +9576,11 @@ namespace UssdApp
             Border routerCard = MakeAppModuleCard(
                 "Router & MiFi Admin Gateway",
                 "Direct HTTP session diagnostics, WAN APN management, and client lease inspection for connected MiFi modems.",
-                "192.168.100.1", "HTTP API Ready", Theme.AccentSoft, Theme.Accent,
+                "Auto / manual", "HTTP API Ready", Theme.AccentSoft, Theme.Accent,
                 "Ping Gateway", async delegate
                 {
                     ShowPage(5);
-                    string ip = _txtMifiIp != null && !string.IsNullOrWhiteSpace(_txtMifiIp.Text)
-                        ? _txtMifiIp.Text.Trim() : "http://192.168.100.1";
+                    string ip = EffectiveMifiIp();
                     _appsStatus.Text = "Checking gateway " + ip + "...";
                     string probe = await Task.Run(delegate { return MifiApi.Probe(ip); });
                     _appsStatus.Text = "Gateway " + ip + ": " + probe + ".";
@@ -8996,6 +9652,68 @@ namespace UssdApp
             return g;
         }
 
+        // The embedded app host is a sibling of the page cards, not a child of
+        // the Apps card. That removes the card padding, page margin, and page
+        // ScrollViewer so the launched app gets the whole content panel.
+        private void BuildEmbeddedAppOverlay()
+        {
+            Border panel = new Border
+            {
+                Background = BrushBg,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                Margin = new Thickness(0),
+                ClipToBounds = true,
+                Visibility = Visibility.Collapsed
+            };
+            Grid shell = new Grid();
+            shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            Border bar = new Border
+            {
+                Background = Theme.Chrome,
+                BorderBrush = Theme.CardBorder,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(10, 6, 12, 6)
+            };
+            DockPanel barRow = new DockPanel { LastChildFill = true };
+            Button back = MakeButton("\u2190  Back to Apps");
+            back.Padding = new Thickness(14, 5, 14, 5);
+            back.VerticalAlignment = VerticalAlignment.Center;
+            back.Click += delegate { ShowAppsEmbeddedPanel(false); };
+            DockPanel.SetDock(back, Dock.Left);
+            barRow.Children.Add(back);
+            _appsTrackerState = new TextBlock
+            {
+                Text = "Laptop Tracker",
+                Foreground = BrushFg,
+                FontSize = 13,
+                FontWeight = FontWeights.Bold,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 0, 0)
+            };
+            barRow.Children.Add(_appsTrackerState);
+            bar.Child = barRow;
+            Grid.SetRow(bar, 0);
+            shell.Children.Add(bar);
+
+            Border surface = new Border { Background = BrushBg, ClipToBounds = true };
+            System.Windows.Automation.AutomationProperties.SetName(surface, "Embedded Laptop Tracker view");
+            System.Windows.Automation.AutomationProperties.SetHelpText(surface, "Embedded Laptop Tracker view");
+            _laptopTrackerHost = new TrackerWindowHost();
+            surface.Child = _laptopTrackerHost;
+            Grid.SetRow(surface, 1);
+            shell.Children.Add(surface);
+
+            panel.Child = shell;
+            System.Windows.Automation.AutomationProperties.SetName(panel, "Embedded Laptop Tracker panel");
+            System.Windows.Automation.AutomationProperties.SetHelpText(panel, "Embedded Laptop Tracker panel");
+            Panel.SetZIndex(panel, 100);
+            _contentHost.Children.Add(panel);
+            _appsTrackerPanel = panel;
+        }
+
         // Show or restore the full-page embedded app host (currently the
         // Laptop Tracker). The host itself keeps running when hidden, so a
         // launched app is never torn down just because the user glanced at
@@ -9005,6 +9723,8 @@ namespace UssdApp
             _appsTrackerFull = show;
             if (_appsTrackerPanel != null)
                 _appsTrackerPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (_appsPageCard != null)
+                _appsPageCard.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
             for (int i = 0; i < _appsNormalChrome.Count; i++)
             {
                 UIElement el = _appsNormalChrome[i];
@@ -9012,6 +9732,8 @@ namespace UssdApp
             }
             if (show && _appsTrackerState != null)
                 _appsTrackerState.Text = "Laptop Tracker - running inside USSD Manager Pro";
+            if (show && _laptopTrackerHost != null)
+                _laptopTrackerHost.RequestResize();
             if (!show && _appsStatus != null)
                 _appsStatus.Text = "Choose a module action below, or open Laptop Tracker again.";
         }
@@ -9412,8 +10134,10 @@ namespace UssdApp
                         }
                         if (_laptopTrackerHost == null || !_laptopTrackerHost.AttachWindow(window))
                         {
-                            _appsStatus.Text = "Laptop Tracker started but could not be embedded. Close it and verify you selected the desktop app.";
-                            Log("Laptop Tracker window could not be embedded in the Apps panel.", BrushError);
+                            string why = _laptopTrackerHost == null ? "the embedded host was not ready" : _laptopTrackerHost.LastError;
+                            if (string.IsNullOrWhiteSpace(why)) why = "the window could not be reparented";
+                            _appsStatus.Text = "Laptop Tracker started but could not be embedded (" + why + "). Close it and verify you selected the desktop app.";
+                            Log("Laptop Tracker window could not be embedded in the Apps panel: " + why, BrushError);
                             return;
                         }
                         ShowAppsEmbeddedPanel(true);
@@ -9452,10 +10176,21 @@ namespace UssdApp
             private IntPtr _trackerHandle;
             private int _originalStyle;
             private bool _hasOriginalStyle;
+            public string LastError = "";
 
             public bool AttachWindow(IntPtr window)
             {
-                if (window == IntPtr.Zero || _hostHandle == IntPtr.Zero) return false;
+                LastError = "";
+                if (window == IntPtr.Zero)
+                {
+                    LastError = "the tracker window handle was empty";
+                    return false;
+                }
+                if (_hostHandle == IntPtr.Zero)
+                {
+                    LastError = "the embedded panel host was not created yet";
+                    return false;
+                }
                 if (_trackerHandle == window)
                 {
                     ResizeTrackerWindow();
@@ -9465,22 +10200,43 @@ namespace UssdApp
                 _originalStyle = GetWindowLong(window, GwlStyle);
                 _hasOriginalStyle = true;
                 SetParent(window, _hostHandle);
-                if (GetParent(window) != _hostHandle)
-                {
-                    _hasOriginalStyle = false;
-                    return false;
-                }
 
+                // A top-level Electron window keeps WS_POPUP until it is changed.
+                // While that bit is set GetParent() reports its owner, not the
+                // new parent, so verify the parent only after changing the style.
                 int childStyle = (_originalStyle & ~(WsPopup | WsCaption | WsThickFrame |
                     WsSysMenu | WsMinimizeBox | WsMaximizeBox)) |
                     WsChild | WsVisible | WsClipSiblings | WsClipChildren;
                 SetWindowLong(window, GwlStyle, childStyle);
+                if (GetParent(window) != _hostHandle)
+                {
+                    LastError = "Windows did not reparent the tracker window";
+                    SetWindowLong(window, GwlStyle, _originalStyle);
+                    SetParent(window, IntPtr.Zero);
+                    _hasOriginalStyle = false;
+                    return false;
+                }
+
                 _trackerHandle = window;
                 SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0,
                     SwpNoZOrder | SwpFrameChanged | SwpNoMove | SwpNoSize);
                 ShowWindow(window, ShowNormal);
                 ResizeTrackerWindow();
                 return true;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct RectNative
+            {
+                public int Left;
+                public int Top;
+                public int Right;
+                public int Bottom;
+            }
+
+            public void RequestResize()
+            {
+                ResizeTrackerWindow();
             }
 
             protected override HandleRef BuildWindowCore(HandleRef hwndParent)
@@ -9508,22 +10264,18 @@ namespace UssdApp
                 ResizeTrackerWindow();
             }
 
+            // Use the host HWND's real rectangle. Applying WPF's DPI transform
+            // to ActualWidth here double-scales on 125%/150% displays because
+            // HwndHost has already laid the static host out in device pixels.
             private void ResizeTrackerWindow()
             {
                 if (_trackerHandle == IntPtr.Zero || _hostHandle == IntPtr.Zero) return;
-                double width = ActualWidth;
-                double height = ActualHeight;
-                PresentationSource source = PresentationSource.FromVisual(this);
-                if (source != null && source.CompositionTarget != null)
-                {
-                    Matrix transform = source.CompositionTarget.TransformToDevice;
-                    Point size = transform.Transform(new Point(width, height));
-                    width = size.X;
-                    height = size.Y;
-                }
-                MoveWindow(_trackerHandle, 0, 0,
-                    Math.Max(1, (int)Math.Round(width)),
-                    Math.Max(1, (int)Math.Round(height)), true);
+                RectNative host;
+                if (!GetWindowRect(_hostHandle, out host)) return;
+                int width = host.Right - host.Left;
+                int height = host.Bottom - host.Top;
+                if (width <= 0 || height <= 0) return;
+                MoveWindow(_trackerHandle, 0, 0, width, height, true);
             }
 
             private void DetachTrackerWindow()
@@ -9554,6 +10306,9 @@ namespace UssdApp
 
             [DllImport("user32.dll")]
             private static extern IntPtr GetParent(IntPtr child);
+
+            [DllImport("user32.dll")]
+            private static extern bool GetWindowRect(IntPtr handle, out RectNative rect);
 
             [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
             private static extern int GetWindowLong(IntPtr handle, int index);
@@ -10596,6 +11351,56 @@ namespace UssdApp
             _chkRelayMedia.Checked += delegate { ApplyCallSettings(); SaveStateSafe(); };
             _chkRelayMedia.Unchecked += delegate { ApplyCallSettings(); SaveStateSafe(); };
             voipSp.Children.Add(_chkRelayMedia);
+
+            // MiFi / Wi-Fi fallback: opt-in, then fully automatic. It binds the
+            // relay socket to the NIC whose gateway is the configured MiFi box
+            // only when the relay and LAN mesh are both unavailable. The
+            // description says what it does not prove, so the tick cannot be
+            // mistaken for a "works on every network" promise.
+            _chkMifiFallback = new CheckBox
+            {
+                Content = "Use MiFi / Wi-Fi as encrypted fallback transport",
+                Foreground = BrushFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 4),
+                ToolTip = "When the relay and LAN mesh are both down, bind the relay socket to the " +
+                          "MiFi/Wi-Fi interface set under USSD Method 1. Chat stays end-to-end sealed " +
+                          "and call media keeps its call key. This does not promise every carrier, " +
+                          "NAT or hotspot; it uses the interface that actually answers."
+            };
+            _chkMifiFallback.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Use MiFi / Wi-Fi as encrypted fallback transport");
+            _chkMifiFallback.Checked += delegate { ApplyCallSettings(); SaveStateSafe(); };
+            _chkMifiFallback.Unchecked += delegate { ClearMifiFallback(); ApplyCallSettings(); SaveStateSafe(); };
+            voipSp.Children.Add(_chkMifiFallback);
+
+            StackPanel mifiRelayRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 0, 0, 4) };
+            mifiRelayRow.Children.Add(new TextBlock { Text = "Fallback relay:", Foreground = BrushGray, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            _txtMifiFallbackRelay = MakeTextBox(150);
+            _txtMifiFallbackRelay.ToolTip = "Optional relay for the MiFi route. Blank = reuse the relay above. " +
+                                            "With TLS required, a plain host:port is prefixed with tls:// and the " +
+                                            "server must support authenticated TLS 1.2.";
+            _txtMifiFallbackRelay.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter) { e.Handled = true; SaveStateSafe(); }
+            };
+            mifiRelayRow.Children.Add(_txtMifiFallbackRelay);
+            voipSp.Children.Add(mifiRelayRow);
+
+            _chkMifiFallbackTls = new CheckBox
+            {
+                Content = "Require TLS on the MiFi relay socket",
+                Foreground = BrushFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(18, 0, 0, 4),
+                ToolTip = "On by default. The relay socket is authenticated as well as carrying already-sealed " +
+                          "chat and keyed media. Turn off only for a relay you know cannot do TLS; the log then " +
+                          "says the route has app-level sealing only, not transport encryption."
+            };
+            _chkMifiFallbackTls.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Require TLS on the MiFi relay socket");
+            _chkMifiFallbackTls.Checked += delegate { ClearMifiFallback(); SaveStateSafe(); };
+            _chkMifiFallbackTls.Unchecked += delegate { ClearMifiFallback(); SaveStateSafe(); };
+            voipSp.Children.Add(_chkMifiFallbackTls);
+
             _chkPortMap = new CheckBox
             {
                 Content = "Open my router port (UPnP)",
@@ -10616,6 +11421,35 @@ namespace UssdApp
             };
             _chkPortMap.Unchecked += delegate { SaveStateSafe(); };
             voipSp.Children.Add(_chkPortMap);
+            _chkFirewallRule = new CheckBox
+            {
+                Content = "Allow relay port through Windows Firewall",
+                Foreground = BrushFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 4),
+                ToolTip = "Explicit opt-in: add an inbound rule for the relay TCP port " +
+                          CallServer.DEFAULT_PORT + ". Nothing calls netsh until you tick this."
+            };
+            _chkFirewallRule.SetValue(System.Windows.Automation.AutomationProperties.NameProperty,
+                "Allow relay port through Windows Firewall");
+            _chkFirewallRule.Checked += delegate
+            {
+                bool added;
+                try
+                {
+                    ConnectionHelper.EnsureFirewallRule(CallServer.DEFAULT_PORT, out added);
+                    Log(added
+                        ? "Windows Firewall: inbound relay rule added or already present."
+                        : "Windows Firewall: rule was not added. Check permissions or the netsh log.",
+                        added ? BrushSuccess : BrushWarn);
+                }
+                catch (Exception ex) { Log("Windows Firewall: " + ex.Message, BrushError); }
+            };
+            _chkFirewallRule.Unchecked += delegate
+            {
+                Log("Windows Firewall: the existing rule was left in place. Remove it in Windows Firewall if you no longer want it.", BrushGray);
+            };
+            voipSp.Children.Add(_chkFirewallRule);
 
             voipSp.Children.Add(new TextBlock { Text = "Peers (LAN + directory):", Foreground = BrushGray, Margin = new Thickness(0, 2, 0, 2) });
             _lvPeers = new ListView
@@ -10973,7 +11807,7 @@ namespace UssdApp
             });
             _vidIdle.Children.Add(new TextBlock
             {
-                Text = "Open the Chat Hub, select a peer and tap 🎥 Video\nor dial a 700-XXXXXXX app number from the Dialer.",
+                Text = "Open the Chat Hub, select a peer and tap \uD83C\uDFA5 Video\nor dial a 700-XXXXXXX app number from the Dialer.",
                 Foreground = new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x90)),
                 FontSize = 12,
                 TextAlignment = TextAlignment.Center,
@@ -11423,6 +12257,14 @@ namespace UssdApp
             btnAdd.VerticalAlignment = VerticalAlignment.Center;
             btnAdd.Click += delegate { AddContactFromFields(); };
             form.Children.Add(btnAdd);
+
+            // WiFi alternate: ask someone to accept you (they accept or reject).
+            Button btnReq = MakeButton("Send request");
+            btnReq.Margin = new Thickness(8, 4, 0, 4);
+            btnReq.VerticalAlignment = VerticalAlignment.Center;
+            btnReq.ToolTip = "Ask the name/number above to accept you as a contact.";
+            btnReq.Click += delegate { SendFriendRequestFromFields(); };
+            form.Children.Add(btnReq);
 
             // filter chips: All | Favorites | SIM | Device
             string[] cfilters = new string[] { "All", "Favorites", "SIM", "Device" };
@@ -11972,7 +12814,7 @@ namespace UssdApp
             DockPanel rdp = new DockPanel { LastChildFill = true };
             Button btnCancelReply = new Button
             {
-                Content = "✕",
+                Content = "\u2715",
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 Foreground = new SolidColorBrush(Color.FromRgb(0x94, 0xa3, 0xb8)),
@@ -12405,7 +13247,7 @@ namespace UssdApp
                 // Char count
                 if (_hubCharCount != null)
                 {
-                    _hubCharCount.Text = len > 1000 ? len + (len > 100000 ? " ⚠ compress" : "") : "";
+                    _hubCharCount.Text = len > 1000 ? len + (len > 100000 ? " \u26A0 compress" : "") : "";
                     _hubCharCount.Foreground = len > 80000
                         ? BrushWarn
                         : new SolidColorBrush(Color.FromRgb(0x64, 0x74, 0x8b));
@@ -12955,7 +13797,7 @@ HubShowWorkspace("chat");
 
                 _btnPresence = new Button
                 {
-                    Content = "🟢",
+                    Content = "\uD83D\uDFE2",
                     FontSize = 14,
                     Background = Brushes.Transparent,
                     BorderThickness = new Thickness(0),
@@ -12977,7 +13819,7 @@ HubShowWorkspace("chat");
         {
             ContextMenu cm = new ContextMenu();
             string[] states  = { "available", "busy", "dnd", "away" };
-            string[] labels  = { "🟢  Available", "🔴  Busy", "⛔  Do Not Disturb", "🟡  Away" };
+            string[] labels  = { "\uD83D\uDFE2  Available", "\uD83D\uDD34  Busy", "\u26D4  Do Not Disturb", "\uD83D\uDFE1  Away" };
             for (int i = 0; i < states.Length; i++)
             {
                 string s = states[i]; string l = labels[i];
@@ -12986,7 +13828,7 @@ HubShowWorkspace("chat");
                 cm.Items.Add(mi);
             }
             cm.Items.Add(new Separator());
-            MenuItem miCustom = new MenuItem { Header = "✏  Set Status Text…" };
+            MenuItem miCustom = new MenuItem { Header = "\u270F  Set Status Text…" };
             miCustom.Click += delegate { ShowStatusTextDialog(); };
             cm.Items.Add(miCustom);
             cm.IsOpen = true;
@@ -13891,18 +14733,18 @@ HubShowWorkspace("chat");
                 WindowStartupLocation = WindowStartupLocation.CenterScreen
             };
             StackPanel sp = new StackPanel { Margin = new Thickness(20) };
-            sp.Children.Add(new TextBlock { Text = "📊 Usage Statistics", FontSize = 16, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 15) });
+            sp.Children.Add(new TextBlock { Text = "\uD83D\uDCCA Usage Statistics", FontSize = 16, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 15) });
             sp.Children.Add(new TextBlock { Text = "Session started: " + _sessionStart.ToString("yyyy-MM-dd HH:mm"), Margin = new Thickness(0, 0, 0, 8) });
             sp.Children.Add(new TextBlock { Text = "───────────────────", Margin = new Thickness(0, 0, 0, 8), Foreground = BrushGray });
-            sp.Children.Add(new TextBlock { Text = "📞 Calls", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) });
+            sp.Children.Add(new TextBlock { Text = "\uD83D\uDDDE Calls", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) });
             sp.Children.Add(new TextBlock { Text = "  Outgoing: " + _statCallsOut, Margin = new Thickness(0, 0, 0, 3) });
             sp.Children.Add(new TextBlock { Text = "  Incoming: " + _statCallsIn, Margin = new Thickness(0, 0, 0, 3) });
             sp.Children.Add(new TextBlock { Text = "  Missed: " + _statCallsMissed, Margin = new Thickness(0, 0, 0, 3) });
             sp.Children.Add(new TextBlock { Text = "  Total talk time: " + FormatDuration(_statCallSeconds), Margin = new Thickness(0, 0, 0, 8) });
-            sp.Children.Add(new TextBlock { Text = "💬 Messages", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) });
+            sp.Children.Add(new TextBlock { Text = "\uD83D\uDCAC Messages", FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 5) });
             sp.Children.Add(new TextBlock { Text = "  Sent: " + _statMsgsSent, Margin = new Thickness(0, 0, 0, 3) });
             sp.Children.Add(new TextBlock { Text = "  Received: " + _statMsgsRecv, Margin = new Thickness(0, 0, 0, 8) });
-            sp.Children.Add(new TextBlock { Text = "📱 USSD Sessions: " + _statUssdSessions, Margin = new Thickness(0, 0, 0, 15) });
+            sp.Children.Add(new TextBlock { Text = "\uD83D\uDCF1 USSD Sessions: " + _statUssdSessions, Margin = new Thickness(0, 0, 0, 15) });
             Button closeBtn = MakeButton("Close");
             closeBtn.Click += delegate { w.Close(); };
             sp.Children.Add(closeBtn);
@@ -14062,23 +14904,29 @@ HubShowWorkspace("chat");
                 Dispatcher.BeginInvoke((Action)delegate { ShowRemotePermissionDialog(req); });
             };
 
-            // Wire USSD and SMS back-channels
+            // Wire USSD and SMS back-channels. These callbacks run on the RC
+            // worker thread and return the exact status sent back to the peer.
             _remoteControl.RunUssdRequested += delegate(string code)
             {
+                string status = "USSD code prepared in the USSD tab; press SEND - nothing sent to the carrier: " + code;
                 Dispatcher.BeginInvoke((Action)delegate
                 {
                     if (_txtCode != null) _txtCode.Text = code;
-                    Log("[RC] USSD queued: " + code, BrushAccent);
+                    Log("[RC] " + status, BrushAccent);
                 });
+                return status;
             };
 
             _remoteControl.SendSmsRequested += delegate(string number, string body)
             {
-                System.Threading.Tasks.Task.Run(delegate
+                try
                 {
-                    try { if (_modem != null) _modem.SendSms(number, body, 30000); }
-                    catch { }
-                });
+                    if (_modem == null) return "ERROR: SMS failed - no modem is connected";
+                    string[] reply = _modem.SendSms(number, body, 30000);
+                    bool ok = reply != null && reply.Length > 0;
+                    return ok ? ("SMS sent to " + number) : ("ERROR: SMS send failed for " + number);
+                }
+                catch (Exception ex) { return "ERROR: SMS send failed: " + ex.Message; }
             };
 
             // Collaborated apps and communication tools. Every one of these is
@@ -14118,27 +14966,40 @@ HubShowWorkspace("chat");
             };
             _remoteControl.SendChatRequested += delegate(string number, string message)
             {
-                System.Threading.Tasks.Task.Run(delegate
+                try
                 {
-                    try
+                    bool sent = _voip != null && _voip.SendChat(number, message);
+                    string status = sent
+                        ? ("Sealed chat queued to relay for #" + number)
+                        : ("ERROR: sealed chat unavailable for #" + number);
+                    Dispatcher.BeginInvoke((Action)delegate
                     {
-                        bool sent = _voip != null && _voip.SendChat(number, message);
-                        Log(sent ? "[RC] Sealed chat queued to #" + number
-                                 : "[RC] Chat queue unavailable for #" + number,
-                            sent ? BrushSuccess : BrushWarn);
-                    }
-                    catch (Exception ex) { Log("[RC] Chat failed: " + ex.Message, BrushError); }
-                });
+                        Log("[RC] " + status, sent ? BrushSuccess : BrushWarn);
+                    });
+                    return status;
+                }
+                catch (Exception ex) { return "ERROR: sealed chat failed: " + ex.Message; }
             };
 
             _remoteControl.RequestCompleted += delegate(PermissionRequest r, string output)
             {
                 Dispatcher.BeginInvoke((Action)delegate
                 {
-                    if (_voip != null && !string.IsNullOrEmpty(r.From) && r.From != "local" && r.From != "mcp_client")
+                    if (_voip == null || string.IsNullOrEmpty(r.From) || r.From == "local") return;
+                    try
                     {
-                        try { _voip.SendChat(r.From, "RCMD_RES|" + r.Command + "|" + output); } catch { }
+                        if (r.ResultTag == "mcp")
+                        {
+                            // One terminal result, keyed to the consent gate id.
+                            // The JSON-RPC reply was the acceptance, not a result.
+                            _voip.SendChat(r.From, "RCMD_RES|mcpresult|" + r.Id + "|" + output);
+                        }
+                        else
+                        {
+                            _voip.SendChat(r.From, "RCMD_RES|" + r.Command + "|" + output);
+                        }
                     }
+                    catch { }
                 });
             };
         }
@@ -14195,8 +15056,8 @@ HubShowWorkspace("chat");
             Grid.SetRow(bp, 3); g.Children.Add(bp);
 
             // Revoke all button
-            Button revokeBtn = new Button { Content = "Emergency Revoke All Remote Control", Margin = new Thickness(0, 15, 0, 0), Foreground = Brushes.Red, Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-            revokeBtn.Click += delegate { _remoteControl.EmergencyRevoke(); w.Close(); Log("REMOTE CONTROL REVOKED", BrushError); };
+            Button revokeBtn = new Button { Content = "Emergency Revoke All (restart required to undo)", Margin = new Thickness(0, 15, 0, 0), Foreground = Brushes.Red, Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
+            revokeBtn.Click += delegate { _remoteControl.EmergencyRevoke(); w.Close(); Log("REMOTE CONTROL REVOKED - restart the app before it can be re-enabled", BrushError); };
             Grid.SetRow(revokeBtn, 4); g.Children.Add(revokeBtn);
 
             w.Content = g;
@@ -14206,7 +15067,9 @@ HubShowWorkspace("chat");
         // Allow VoIP relay messages from peers to trigger remote commands
         private void HandleRemoteCommand(string from, string line)
         {
-            // Wire to relay: "RCMD|<command>|<arg>" or "MCP|<json-rpc>"
+            // Wire form is "RCMD|MCP|<json-rpc>" for MCP calls, or
+            // "RCMD|<command>|<arg>" for a plain RC command. A bare "MCP|"
+            // frame is deliberately not dispatched.
             if (_remoteControl == null || _remoteControl.IsRevoked) return;
             string[] p = line.Split(new char[] { '|' }, 3);
             if (p.Length < 2) return;
@@ -15532,17 +16395,70 @@ HubShowWorkspace("video");
             for (int i = 0; i < 5; i++) right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             right.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            _panelMifi = MakeGroup("MiFi Settings");
+            _panelMifi = MakeGroup("MiFi Settings / Auto-discovery");
+            StackPanel mpOuter = new StackPanel();
             StackPanel mp = new StackPanel { Orientation = Orientation.Horizontal };
             mp.Children.Add(MakeLabel("MiFi IP:"));
             _txtMifiIp = MakeTextBox(220);
-            _txtMifiIp.Text = "http://192.168.100.1";
+            _txtMifiIp.Text = "";
             mp.Children.Add(_txtMifiIp);
+            _chkMifiAuto = new CheckBox
+            {
+                Content = "Auto-detect gateway",
+                Foreground = BrushFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0),
+                ToolTip = "Use the gateway of the active Windows network adapter. No router model or subnet is assumed; a typed address is kept separately for manual override."
+            };
+            _chkMifiAuto.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Auto-detect MiFi gateway");
+            _chkMifiAuto.Checked += delegate
+            {
+                if (_suppressAutoDetectEvents) return;
+                ApplyAutoDetection(true, true);
+            };
+            _chkMifiAuto.Unchecked += delegate
+            {
+                if (_suppressAutoDetectEvents) return;
+                if (_txtMifiIp != null) _txtMifiIp.IsReadOnly = false;
+                if (_cfg != null && !string.IsNullOrEmpty(_cfg.mifi_ip_manual) && _txtMifiIp != null)
+                    _txtMifiIp.Text = _cfg.mifi_ip_manual;
+                UpdateAutoDetectText();
+                SaveStateSafe();
+            };
+            mp.Children.Add(_chkMifiAuto);
+
+            _chkPortsAuto = new CheckBox
+            {
+                Content = "Auto-detect GPS / PCB ports",
+                Foreground = BrushFg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0),
+                ToolTip = "Read Windows device captions to classify COM ports as GPS/NMEA, cellular AT, PCB/USB-serial or radio. Nothing is opened, connected or enabled by this."
+            };
+            _chkPortsAuto.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Auto-detect GPS and PCB ports");
+            _chkPortsAuto.Checked += delegate
+            {
+                if (_suppressAutoDetectEvents) return;
+                ApplyAutoDetection(true, true);
+            };
+            _chkPortsAuto.Unchecked += delegate
+            {
+                if (_suppressAutoDetectEvents) return;
+                UpdateAutoDetectText();
+                SaveStateSafe();
+            };
+            mp.Children.Add(_chkPortsAuto);
+
+            Button btnDetectNow = MakeButton("Detect now");
+            btnDetectNow.Margin = new Thickness(8, 0, 0, 0);
+            btnDetectNow.Click += delegate { ApplyAutoDetection(true, true); };
+            mp.Children.Add(btnDetectNow);
+
             Button btnTestMifi = MakeButton("Test Connection");
             btnTestMifi.Margin = new Thickness(8, 0, 0, 0);
             btnTestMifi.Click += async delegate
             {
-                string ip = _txtMifiIp.Text;
+                string ip = EffectiveMifiIp();
                 Log("Testing " + ip + " ...", BrushAccent);
                 try
                 {
@@ -15567,7 +16483,17 @@ HubShowWorkspace("video");
                 catch (Exception ex) { Log("MiFi unreachable: " + ex.Message, BrushError); }
             };
             mp.Children.Add(btnTestMifi);
-            _panelMifi.Content = mp;
+            mpOuter.Children.Add(mp);
+            _autoDetectText = new TextBlock
+            {
+                Foreground = BrushGray,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 4, 2, 2),
+                Text = "Detecting network and serial candidates..."
+            };
+            mpOuter.Children.Add(_autoDetectText);
+            _panelMifi.Content = mpOuter;
             Grid.SetRow(_panelMifi, 0);
             left.Children.Add(_panelMifi);
 
@@ -16116,6 +17042,7 @@ _sidebarCol.Width = new GridLength(58);
         private void ShowPage(int index)
         {
             if (index < 0 || index >= _pages.Count) return;
+            if (_appsTrackerFull) ShowAppsEmbeddedPanel(false);
             DismissFirstRunWelcome();
             _pages[_pageIndex].Visibility = Visibility.Collapsed;
             _pageIndex = index;
@@ -16437,6 +17364,9 @@ _sidebarCol.Width = new GridLength(58);
                 UpdateCallUi();
                 StopOpsTimers();
                 UpdateConnectButton();
+                // Cellular just dropped: this is the moment to offer the WiFi
+                // alternate, if one exists and the user has not opted out.
+                MaybeShowWifiPrompt();
             }));
         }
 
@@ -16469,7 +17399,12 @@ _sidebarCol.Width = new GridLength(58);
             }
 
             int baud = SelectedBaud();
-            bool doProbe = Environment.GetEnvironmentVariable("USSD_NO_PROBE") != "1";
+            // Opening a COM port to ask it for AT is not discovery: it changes
+            // device state and can block a corrupt modem for many seconds. A new
+            // install lists and classifies captions only. AT verification happens
+            // only after the person has chosen the serial path or auto-connect.
+            bool serialOptIn = _cfg != null && (_cfg.use_serial || _cfg.auto_connect);
+            bool doProbe = serialOptIn && Environment.GetEnvironmentVariable("USSD_NO_PROBE") != "1";
             List<PortInfo> ports = null;
             string verified = null;
             try
@@ -16492,22 +17427,51 @@ _sidebarCol.Width = new GridLength(58);
                 return;
             }
 
-            string previous = savedChoice;
-            _comboPort.Items.Clear();
-            foreach (PortInfo pi in ports)
-                _comboPort.Items.Add(pi.Port + " - " + pi.Caption);
-            List<PortInfo> ranked2 = PortDetector.RankCandidates(ports, previous);
-            if (ranked2.Count == 0) return;
-            string chosen = verified ?? ranked2[0].Port;
-            SelectPortItem(chosen);
-            PortInfo chosenInfo = null;
-            foreach (PortInfo pi in ranked2) if (pi.Port == chosen) { chosenInfo = pi; break; }
-            Log("Selected: " + chosen + (chosenInfo != null ? " - " + chosenInfo.Caption : ""), BrushAccent);
-            if (verified != null) Log("AT-verified port: " + verified, BrushSuccess);
-            if (_sbPort != null) _sbPort.Text = "port: " + chosen;
+            // RefreshPorts() is called from the constructor, before the WPF
+            // dispatcher has installed a SynchronizationContext. The await above
+            // therefore resumes on a thread-pool thread, where touching any
+            // control (or even _cfg through the checkbox gate) throws and leaves
+            // the work silently unobserved. Marshal the whole result application
+            // back to the UI thread rather than relying on captured context.
+            Dispatcher ui = Dispatcher;
+            Action apply = delegate
+            {
+                if (_cfg != null && _chkPortsAuto != null && _chkPortsAuto.IsChecked == true)
+                {
+                    PortInfo gps = PortDetector.PickForKind(ports, PortKind.Gps, _cfg.gps_port);
+                    PortInfo pcb = PortDetector.PickForKind(ports, PortKind.Pcb, _cfg.pcb_port);
+                    _cfg.gps_port = gps == null ? "" : gps.Port;
+                    _cfg.pcb_port = pcb == null ? "" : pcb.Port;
+                }
+                string classified = "";
+                foreach (PortInfo pi in ports)
+                    classified += (classified.Length == 0 ? "" : ", ") + pi.Port + "(" + pi.Kind + ")";
+                Log("Serial candidates: " + (string.IsNullOrEmpty(classified) ? "none" : classified) +
+                    (doProbe ? ". AT verification was opted in." : ". GPS/PCB detection reads captions only; no port was opened."), BrushGray);
+                UpdateAutoDetectText();
 
-            if (verified != null && _chkAuto.IsChecked == true)
-                await ConnectModemAsync(verified);
+                string previous = savedChoice;
+                _comboPort.Items.Clear();
+                foreach (PortInfo pi in ports)
+                    _comboPort.Items.Add(pi.Port + " - " + pi.Caption);
+                List<PortInfo> ranked2 = PortDetector.RankCandidates(ports, previous);
+                if (ranked2.Count == 0) return;
+                string chosen = verified ?? ranked2[0].Port;
+                SelectPortItem(chosen);
+                PortInfo chosenInfo = null;
+                foreach (PortInfo pi in ranked2) if (pi.Port == chosen) { chosenInfo = pi; break; }
+                Log("Selected: " + chosen + (chosenInfo != null ? " - " + chosenInfo.Caption : ""), BrushAccent);
+                if (verified != null) Log("AT-verified port: " + verified, BrushSuccess);
+                if (_sbPort != null) _sbPort.Text = "port: " + chosen;
+
+                // Only an opted-in, AT-verified port may be connected, and the
+                // connect itself is deliberately fire-and-forget here: this
+                // delegate runs on the dispatcher, not in an async method.
+                if (verified != null && _chkAuto.IsChecked == true)
+                    ConnectModemAsync(verified);
+            };
+            if (ui.CheckAccess()) apply();
+            else ui.BeginInvoke(apply);
         }
 
         private class PortScanResult
@@ -16894,6 +17858,12 @@ _sidebarCol.Width = new GridLength(58);
             }
             r.GatewayConfigured = _cfg != null && _cfg.gateway_enabled;
             r.GatewayName = _cfg != null ? _cfg.gateway_name : "";
+            // Airtime guard: a spent daily cap must not become a surprise
+            // charge. The verdict only ever reaches the cellular branch -
+            // app numbers and mesh peers are free, so free stays free.
+            string paidWhy;
+            r.PaidBlocked = !AirtimeGuard.CellularAllowed(out paidWhy);
+            r.PaidWhy = paidWhy;
             return CallRouter.Decide(r);
         }
 
@@ -16917,7 +17887,7 @@ _sidebarCol.Width = new GridLength(58);
                     return;
                 }
                 bool isVideo = _dialerTransport == "voip";
-                Log("App call ➜ " + AppNum.Format(num) + " (no modem required — routing over relay/internet)", BrushAccent);
+                Log("App call \u27A2 " + AppNum.Format(num) + " (no modem required — routing over relay/internet)", BrushAccent);
                 StartVoipCallByNumber(num, isVideo);
                 // Switch hub workspace to voice/video view
                 if (isVideo) HubShowWorkspace("video");
@@ -16966,6 +17936,17 @@ _sidebarCol.Width = new GridLength(58);
             // ── GSM MODEM CALL ────────────────────────────────────────────
             if (!_modem.IsOpen)
             {
+                // WiFi alternate: say exactly what this gateway supports
+                // instead of the cellular-only line. Nothing else changes.
+                if (_cfg != null && _cfg.wifi_mode)
+                {
+                    bool inactive;
+                    string verdict = WifiMode.DialerState(true, false, _wifiUssdSupport, out inactive);
+                    SetDialerVisibleStatus(_callStateText, verdict, inactive ? BrushError : BrushWarn);
+                    SetStatus(inactive ? "WiFi USSD unavailable" : "Modem not connected", BrushWarn);
+                    Log(verdict + " Free calls still work: dial a 700-XXXXXXX app number or pick a same-network friend in WiFi details.", BrushWarn);
+                    return;
+                }
                 SetDialerVisibleStatus(_callStateText, "Connect the modem or use a 700-XXXXXXX app number", BrushError);
                 SetStatus("Modem not connected", BrushError);
                 Log("Connect the modem first (or dial a 700-XXXXXXX app number for modem-free calls).", BrushError);
@@ -17143,6 +18124,16 @@ _sidebarCol.Width = new GridLength(58);
                 AddCallHistory(_peer, dir, "sim", secs);
                 _callStart = DateTime.MinValue;
                 _callAnswered = false;
+                // Airtime guard: price the finished SIM call against today's
+                // budget. Only answered calls reach Active (secs > 0), so a
+                // failed dial or a missed call costs nothing and records
+                // nothing.
+                if (_callPrev == CallState.Active && secs > 0 && AirtimeGuard.ShouldMeter())
+                {
+                    Log(AirtimeGuard.RecordCellular(secs / 60.0),
+                        AirtimeGuard.DailyLimit > 0 && AirtimeGuard.SpentToday >= AirtimeGuard.DailyLimit
+                        ? BrushWarn : BrushGray);
+                }
             }
             _callPrev = _call;
             if (_dtmfEcho != null && _call != CallState.Active)
@@ -19207,13 +20198,21 @@ _sidebarCol.Width = new GridLength(58);
             }), System.Windows.Threading.DispatcherPriority.Loaded);
         }
 
+        private static bool IsControlRelayFrame(string text)
+        {
+            return RelayFrames.IsControl(text);
+        }
+
         // Entry point for incoming chat text from VoipService (UI thread).
         private void ChatInbound(string from, string text)
         {
-            // Intercept PRESENCE signals — not display in chat
-            if (text != null && text.StartsWith("PRESENCE|"))
+            // Defensive second gate: PRESENCE is handled here, remote-control
+            // frames are handled by their own dispatcher, and none of them are
+            // allowed to be persisted as chat messages.
+            if (IsControlRelayFrame(text))
             {
-                HandlePresenceMessage(from, text);
+                if (text.StartsWith("PRESENCE|", StringComparison.Ordinal))
+                    HandlePresenceMessage(from, text);
                 return;
             }
             // Flush outbox when any message arrives (means peer is online)
@@ -19377,7 +20376,7 @@ _sidebarCol.Width = new GridLength(58);
             if (_hubCharCount != null) _hubCharCount.Text = "";
 
             // 1) saved-contact name typed? resolve it first
-            if (realNum.Length >= 3 && realNum != num && _voip != null && _voip.RelayReady && _voip.SendChat(realNum, text))
+            if (realNum.Length >= 3 && realNum != num && _voip != null && (_voip.RelayReady || _voip.WifiMeshEnabled) && _voip.SendChat(realNum, text))
             {
                 Log("Chat sent to " + _txtChatTo.Text, BrushSuccess);
                 ChatPersist("out", target, text);
@@ -19385,7 +20384,7 @@ _sidebarCol.Width = new GridLength(58);
             }
 
             // 2) registered peer with relay -> instant peer-to-peer chat
-            if (_voip != null && _voip.RelayReady && _voip.SendChat(target, text))
+            if (_voip != null && (_voip.RelayReady || _voip.WifiMeshEnabled) && _voip.SendChat(target, text))
             {
                 Log("Chat sent to #" + target + " (relay)", BrushSuccess);
                 HangTrace("chat: relay out -> #" + target);
@@ -19898,7 +20897,7 @@ _sidebarCol.Width = new GridLength(58);
             string fallbackNote = null;
             if (!serial)
             {
-                string ip = _txtMifiIp.Text;
+                string ip = EffectiveMifiIp();
                 string probe = await Task.Run(delegate { return EnsureMifiProbe(ip); });
                 if (probe != "huawei-goform")
                 {
@@ -19917,6 +20916,13 @@ _sidebarCol.Width = new GridLength(58);
                     if (fallbackNote != null) Log(fallbackNote, BrushWarn);
                     if (!_modem.IsOpen)
                     {
+                        if (_cfg != null && _cfg.wifi_mode && _wifiUssdSupport == WifiMode.UssdSupport.No)
+                        {
+                            ShowUssdNotice("WiFi does not support USSD - dialer inactive for carrier codes. " +
+                                "App numbers and same-network calls still work.",
+                                "WiFi USSD unavailable", BrushError);
+                            return;
+                        }
                         ShowUssdNotice("Connect the modem first (Connect bar) - USSD needs the USB AT port.",
                             "Modem not connected", BrushError);
                         return;
@@ -19935,7 +20941,7 @@ _sidebarCol.Width = new GridLength(58);
                 }
                 else
                 {
-                    string ip = _txtMifiIp.Text;
+                    string ip = EffectiveMifiIp();
                     Log("Sending USSD " + code + " via MiFi " + ip + " ...", BrushAccent);
                     string result = await Task.Run(delegate { return MifiApi.Session(ip, code, null); });
                     ShowUssdResponse(code, result, result);
@@ -20058,7 +21064,8 @@ _sidebarCol.Width = new GridLength(58);
                     cardBox.Text = card;
                     try { Clipboard.SetText(card); } catch { }
                     Log("Connection card copied to clipboard — send it to your mate!", BrushSuccess);
-                    ConnectionHelper.EnsureFirewallRule(CallServer.DEFAULT_PORT);
+                    // Copying a card is not permission to change firewall policy.
+                    // The Windows Firewall checkbox in Dialer is the opt-in.
                 }
                 catch (Exception ex) { Log("Card: " + ex.Message, BrushError); }
             };
@@ -20447,6 +21454,96 @@ _sidebarCol.Width = new GridLength(58);
             CheckBox chkRec = new CheckBox { Content = "Record calls to recordings\\ folder", Foreground = BrushFg, IsChecked = _chkRecordCalls != null && _chkRecordCalls.IsChecked == true, Margin = new Thickness(0, 0, 0, 10) };
             t4.Children.Add(chkNoise); t4.Children.Add(chkRec);
 
+            // ---- Airtime guard: cap what the SIM may spend --------------
+            // The router already sends every call it can over the free
+            // mesh; this is the budget for the calls that must use the SIM.
+            AirtimeGuard.Load();
+            t4.Children.Add(new Separator { Margin = new Thickness(0, 8, 0, 8) });
+            t4.Children.Add(new TextBlock
+            {
+                Text = "Airtime Guard - daily SIM budget",
+                FontSize = Theme.FontSection, FontWeight = FontWeights.SemiBold,
+                Foreground = BrushGray, Margin = new Thickness(0, 0, 0, 6)
+            });
+            CheckBox chkGuard = new CheckBox
+            {
+                Content = "Block SIM calls once today's cap is reached (mesh calls stay free)",
+                Foreground = BrushFg,
+                IsChecked = AirtimeGuard.Enabled,
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            t4.Children.Add(chkGuard);
+            StackPanel guardRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 4) };
+            guardRow.Children.Add(new TextBlock
+            {
+                Text = "Daily cap", Foreground = BrushGray, FontSize = Theme.FontCaption,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+            });
+            TextBox guardLimit = MakeTextBox(90);
+            guardLimit.Text = AirtimeGuard.DailyLimit.ToString("0.##", CultureInfo.InvariantCulture);
+            guardLimit.Margin = new Thickness(0, 0, 18, 0);
+            guardLimit.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Daily airtime cap");
+            guardRow.Children.Add(guardLimit);
+            guardRow.Children.Add(new TextBlock
+            {
+                Text = "Rate per minute", Foreground = BrushGray, FontSize = Theme.FontCaption,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+            });
+            TextBox guardRate = MakeTextBox(90);
+            guardRate.Text = AirtimeGuard.RatePerMinute.ToString("0.##", CultureInfo.InvariantCulture);
+            guardRate.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Airtime rate per minute");
+            guardRow.Children.Add(guardRate);
+            t4.Children.Add(guardRow);
+            TextBlock guardStatus = new TextBlock
+            {
+                Text = AirtimeGuard.StatusLine(),
+                FontSize = Theme.FontCaption, Foreground = BrushGray,
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6)
+            };
+            t4.Children.Add(guardStatus);
+            Button btnGuard = MakeStyledButton("Apply airtime guard", "PrimaryButton");
+            btnGuard.Margin = new Thickness(0, 0, 0, 6);
+            btnGuard.Click += delegate
+            {
+                bool en = chkGuard.IsChecked == true;
+                double lim, rate;
+                bool okL = double.TryParse(guardLimit.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out lim);
+                bool okR = double.TryParse(guardRate.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out rate);
+                // Keyboards that produce a comma decimal still work.
+                if (!okL) okL = double.TryParse(guardLimit.Text.Trim(), NumberStyles.Float, CultureInfo.CurrentCulture, out lim);
+                if (!okR) okR = double.TryParse(guardRate.Text.Trim(), NumberStyles.Float, CultureInfo.CurrentCulture, out rate);
+                if (!okL || !okR || lim < 0 || rate < 0)
+                {
+                    guardStatus.Text = "Enter the cap and the rate as numbers, for example 5 and 0.10.";
+                    guardStatus.Foreground = BrushWarn;
+                    return;
+                }
+                if (en && lim <= 0)
+                {
+                    guardStatus.Text = "Turn the guard off, or set a cap above zero: a cap of 0 would block every SIM call.";
+                    guardStatus.Foreground = BrushWarn;
+                    return;
+                }
+                if (en && rate <= 0)
+                {
+                    guardStatus.Text = "The guard needs a per-minute rate: without it a call cannot be priced, so nothing could ever reach the cap.";
+                    guardStatus.Foreground = BrushWarn;
+                    return;
+                }
+                AirtimeGuard.Configure(en, lim, rate);
+                guardStatus.Text = AirtimeGuard.StatusLine();
+                guardStatus.Foreground = BrushGray;
+                Log("Airtime guard: " + AirtimeGuard.StatusLine(), en ? BrushAccent : BrushGray);
+            };
+            t4.Children.Add(btnGuard);
+            t4.Children.Add(new TextBlock
+            {
+                Text = "Estimates only: the rate is your own figure and the app cannot read a carrier balance. " +
+                       "Only SIM calls are counted - app-to-app calls over the mesh or relay never touch the budget.",
+                FontSize = Theme.FontCaption, Foreground = BrushGray,
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4)
+            });
+
             // ── Call transcription (local whisper.cpp) ────────────────────
             t4.Children.Add(new Separator { Margin = new Thickness(0, 8, 0, 8) });
             t4.Children.Add(new TextBlock
@@ -20499,6 +21596,39 @@ _sidebarCol.Width = new GridLength(58);
                 if (fd.ShowDialog(w) == true) whModelBox.Text = fd.FileName;
             };
             t4.Children.Add(btnWhModel);
+            // ── Shared folder ("sneakernet"): the paths that need no network ──
+            t4.Children.Add(MakeKey("SHARED FOLDER  (SNEAKERNET - LAST RESORT)"));
+            t4.Children.Add(new TextBlock
+            {
+                Text = "Two people point at the same folder (USB stick, LAN share, cloud sync) and the " +
+                       "app drops sealed messages there when no live link works. Only already-sealed " +
+                       "mail is ever written or read; a dropped call invite or key is refused. It is " +
+                       "store-and-forward, not a call: latency is however often you share the folder, " +
+                       "and anyone who can read it sees that two numbers exchanged something, when, " +
+                       "and how big. Both sides must already know each other's identity key. " +
+                       "Leave empty for off. Save to apply.",
+                FontSize = 11, Foreground = BrushGray, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            TextBox sneakBox = MakeTextBox(0); sneakBox.Margin = new Thickness(0, 2, 0, 4);
+            sneakBox.Text = _cfg != null ? _cfg.sneakernet_folder : "";
+            StackPanel sneakRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            Button btnSneakBrowse = MakeButton("Browse..."); btnSneakBrowse.Margin = new Thickness(0, 0, 8, 0);
+            btnSneakBrowse.Click += delegate
+            {
+                System.Windows.Forms.FolderBrowserDialog fbd = new System.Windows.Forms.FolderBrowserDialog
+                {
+                    Description = "Select the folder both people share",
+                    ShowNewFolderButton = true
+                };
+                if (fbd.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                    sneakBox.Text = fbd.SelectedPath;
+            };
+            Button btnSneakClear = MakeButton("Clear");
+            btnSneakClear.Click += delegate { sneakBox.Text = ""; };
+            sneakRow.Children.Add(btnSneakBrowse);
+            sneakRow.Children.Add(btnSneakClear);
+            t4.Children.Add(sneakRow);
             StackPanel trBtnRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
             Button btnWhDetect = MakeButton("Detect installed");
             btnWhDetect.Margin = new Thickness(0, 0, 8, 0);
@@ -20603,6 +21733,10 @@ _sidebarCol.Width = new GridLength(58);
                 _cfg.transcribe_calls = chkTr.IsChecked == true;
                 _cfg.whisper_exe = (whExeBox.Text ?? "").Trim();
                 _cfg.whisper_model = (whModelBox.Text ?? "").Trim();
+                // Shared folder: stored even when it is empty (that is "off").
+                string sneakWant = (sneakBox.Text ?? "").Trim();
+                bool sneakChanged = sneakWant != (_cfg.sneakernet_folder ?? "");
+                _cfg.sneakernet_folder = sneakWant;
 
                 // Relay & mesh: save, then push it onto the running relay so the
                 // user does not have to restart hosting for a policy change.
@@ -20642,6 +21776,24 @@ _sidebarCol.Width = new GridLength(58);
                 ApplyChatBackground();
                 if (themeChanged) { Theme.Apply(newTheme); Log("Theme: " + newTheme, BrushAccent); }
                 ApplyCallSettings();
+                if (sneakChanged)
+                {
+                    // Applying a folder starts/stops the watcher without a
+                    // restart. Clearing it must stop the thread, not just save
+                    // an empty string.
+                    try
+                    {
+                        if (_voip != null)
+                        {
+                            _voip.DisableDropFolder();
+                            if (sneakWant.Length > 0) _voip.EnableDropFolder(sneakWant);
+                        }
+                        Log(sneakWant.Length > 0
+                            ? "Sneakernet: watching " + sneakWant + " for sealed mail."
+                            : "Sneakernet: off.", BrushGray);
+                    }
+                    catch (Exception ex) { Log("Sneakernet: " + ex.Message, BrushGray); }
+                }
                 Log("Settings saved.", BrushSuccess);
                 w.Close();
             };
@@ -20662,9 +21814,98 @@ _sidebarCol.Width = new GridLength(58);
             w.ShowDialog();
         }
 
+        // The address every MiFi path actually uses. Auto mode reads the active
+        // Windows route each time, so moving to another hotspot does not need a
+        // rebuild or a machine-specific edit. A typed address always wins.
+        private string EffectiveMifiIp()
+        {
+            string typed = _txtMifiIp == null ? "" : _txtMifiIp.Text.Trim();
+            if (typed.Length > 0) return typed;
+            if (_cfg == null) return "";
+            if (_cfg.mifi_ip_auto)
+            {
+                string auto = NetworkDiscovery.AutoGatewayUrl();
+                if (auto.Length > 0) return auto;
+            }
+            if (!string.IsNullOrWhiteSpace(_cfg.mifi_ip_manual)) return _cfg.mifi_ip_manual.Trim();
+            return _cfg.mifi_ip ?? "";
+        }
+
+        // Reads Windows route/interface data and WMI serial captions only. It
+        // never opens a COM port, changes a route, connects a modem, or turns
+        // the opt-in MiFi fallback on.
+        private void ApplyAutoDetection(bool log, bool persist)
+        {
+            if (_cfg == null) _cfg = AppConfig.Load();
+            bool mifiAuto = _chkMifiAuto != null && _chkMifiAuto.IsChecked == true;
+            bool portsAuto = _chkPortsAuto != null && _chkPortsAuto.IsChecked == true;
+            _cfg.mifi_ip_auto = mifiAuto;
+            _cfg.ports_auto = portsAuto;
+            if (_txtMifiIp != null)
+            {
+                _txtMifiIp.IsReadOnly = mifiAuto;
+                if (mifiAuto)
+                {
+                    string auto = NetworkDiscovery.AutoGatewayUrl();
+                    if (auto.Length > 0) _txtMifiIp.Text = auto;
+                    else if (!string.IsNullOrEmpty(_cfg.mifi_ip_manual)) _txtMifiIp.Text = _cfg.mifi_ip_manual;
+                    else _txtMifiIp.Text = "";
+                }
+            }
+            // The firmware probe is only valid for the gateway it was run against.
+            _mifiProbe = null;
+            _mifiProbeIp = null;
+            if (portsAuto)
+            {
+                try
+                {
+                    List<PortInfo> ports = PortDetector.GetPortsWithNames();
+                    PortInfo gps = PortDetector.PickForKind(ports, PortKind.Gps, _cfg.gps_port);
+                    PortInfo pcb = PortDetector.PickForKind(ports, PortKind.Pcb, _cfg.pcb_port);
+                    _cfg.gps_port = gps == null ? "" : gps.Port;
+                    _cfg.pcb_port = pcb == null ? "" : pcb.Port;
+                }
+                catch { }
+            }
+            _cfg.mifi_ip = EffectiveMifiIp();
+            UpdateAutoDetectText();
+            if (persist) { try { _cfg.Save(); } catch { } }
+            if (log)
+                Log("Auto-discovery: " + NetworkDiscovery.Describe() +
+                    "; gps=" + (string.IsNullOrEmpty(_cfg.gps_port) ? "none" : _cfg.gps_port) +
+                    "; pcb/serial=" + (string.IsNullOrEmpty(_cfg.pcb_port) ? "none" : _cfg.pcb_port) +
+                    ". Passive only - no route, port or fallback was enabled.", BrushGray);
+        }
+
+        private void UpdateAutoDetectText()
+        {
+            if (_autoDetectText == null) return;
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append(NetworkDiscovery.Describe());
+                string gps = _cfg == null ? "" : _cfg.gps_port;
+                string pcb = _cfg == null ? "" : _cfg.pcb_port;
+                sb.Append("; GPS=" + (string.IsNullOrEmpty(gps) ? "none" : gps));
+                sb.Append("; PCB/serial=" + (string.IsNullOrEmpty(pcb) ? "none" : pcb));
+                sb.Append(". Passive detection only; nothing opened or enabled.");
+                _autoDetectText.Text = sb.ToString();
+            }
+            catch { _autoDetectText.Text = "Auto-discovery unavailable on this network."; }
+        }
+
         private void LoadState()
         {
             AppConfig c = AppConfig.Load();
+            // Older profiles only had mifi_ip and defaulted to one router model.
+            // Keep any real address they chose as a manual override, but let a
+            // fresh install (or the old factory default) use route discovery.
+            if (string.IsNullOrWhiteSpace(c.mifi_ip_manual) && !string.IsNullOrWhiteSpace(c.mifi_ip))
+            {
+                string legacy = c.mifi_ip.Trim();
+                if (legacy != "http://192.168.100.1" && legacy != "192.168.100.1")
+                    c.mifi_ip_manual = legacy;
+            }
             c.EnsureIdentity();
             try { c.Save(); } catch { }   // persist minted identity on first run
             _cfg = c;
@@ -20677,7 +21918,16 @@ _sidebarCol.Width = new GridLength(58);
             if (Cli.RelayOverride != null) c.relay_server = Cli.RelayOverride;
             if (Cli.HostOverride.HasValue) c.host_calls = Cli.HostOverride.Value;
 
-            _txtMifiIp.Text = c.mifi_ip;
+            _suppressAutoDetectEvents = true;
+            if (_chkMifiAuto != null) _chkMifiAuto.IsChecked = c.mifi_ip_auto;
+            if (_chkPortsAuto != null) _chkPortsAuto.IsChecked = c.ports_auto;
+            _suppressAutoDetectEvents = false;
+            _txtMifiIp.Text = !string.IsNullOrWhiteSpace(c.mifi_ip_manual) ? c.mifi_ip_manual : c.mifi_ip;
+            ApplyAutoDetection(false, false);
+            Log("Auto-discovery: " + NetworkDiscovery.Describe(), BrushGray);
+            Log("MiFi gateway: " + (string.IsNullOrEmpty(EffectiveMifiIp())
+                    ? "not detected - set it manually or join a network with a gateway"
+                    : EffectiveMifiIp()) + (c.mifi_ip_auto ? " (auto)" : " (manual)"), BrushGray);
             _pendingPort = c.com_port;
             _comboBaud.SelectedItem = c.baud;
             if (c.use_serial) _radioSerial.IsChecked = true;
@@ -20690,8 +21940,15 @@ _sidebarCol.Width = new GridLength(58);
             if (_trackerDeviceBox != null) _trackerDeviceBox.Text = c.tracker_device_id;
             if (_chkHostCalls != null) _chkHostCalls.IsChecked = c.host_calls;
             if (_chkRelayMedia != null) _chkRelayMedia.IsChecked = c.relay_media;
+            if (_chkMifiFallback != null) _chkMifiFallback.IsChecked = c.mifi_fallback;
+            if (_txtMifiFallbackRelay != null) _txtMifiFallbackRelay.Text = c.mifi_fallback_relay ?? "";
+            if (_chkMifiFallbackTls != null) _chkMifiFallbackTls.IsChecked = c.mifi_fallback_require_tls;
             if (_chkPortMap != null) _chkPortMap.IsChecked = c.relay_port_map;
             if (_chkNoiseFilter != null) _chkNoiseFilter.IsChecked = c.noise_filter;
+            // Restoring the checkbox is not enough: the processing flag defaults
+            // to true and would keep filtering a mic the UI says is unfiltered.
+            AudioFilterSettings.Apply(_audioFilter, c);
+            Log("Noise filter: " + (c.noise_filter ? "on" : "off") + ".", BrushGray);
             if (_chkRecordCalls != null) _chkRecordCalls.IsChecked = c.record_calls;
             if (_chkAlwaysAwake != null)
             {
@@ -20758,7 +22015,7 @@ _sidebarCol.Width = new GridLength(58);
                     try { agentExe = AgentExePath(); } catch { }
                     string relayAddr = _cfg != null ? (_cfg.relay_server ?? "") : "";
                     ConnectionHelper.AutoConfigureFirstRun(
-                        agentExe ?? "", Home.Dir, relayAddr,
+                        agentExe ?? "", Home.Dir, relayAddr, _cfg != null && _cfg.always_awake,
                         delegate(string msg, bool ok)
                         {
                             string m = msg; bool g = ok;
@@ -20775,6 +22032,15 @@ _sidebarCol.Width = new GridLength(58);
                     ShowFirstRunWelcome(AppNum.Format(_myNumber));
                 }, System.Windows.Threading.DispatcherPriority.ContextIdle);
             }
+            // WiFi alternate: restore the banner, learn whether this gateway
+            // supports USSD, and offer the one-shot prompt after the modem
+            // has had time to open. A fresh profile never prompts (L9).
+            if (_cfg != null && _cfg.wifi_mode) { ShowWifiBanner(true); ApplyWifiMesh(_cfg.wifi_mesh); }
+            Dispatcher.BeginInvoke((Action)delegate
+            {
+                if (_cfg != null && _cfg.wifi_mode) RefreshWifiVerdict();
+                ScheduleWifiPrompt();
+            }, System.Windows.Threading.DispatcherPriority.ContextIdle);
             Log("USSD Manager Pro ready - Dialer, Contacts, Video Call, SMS, SIM, USSD.", BrushAccent);
         }
 
@@ -20803,7 +22069,13 @@ _sidebarCol.Width = new GridLength(58);
         private void SaveState()
         {
             if (_cfg == null) _cfg = AppConfig.Load();
-            _cfg.mifi_ip = _txtMifiIp.Text;
+            _cfg.mifi_ip = EffectiveMifiIp();
+            if (_chkMifiAuto != null)
+            {
+                _cfg.mifi_ip_auto = _chkMifiAuto.IsChecked == true;
+                if (!_cfg.mifi_ip_auto) _cfg.mifi_ip_manual = _txtMifiIp.Text.Trim();
+            }
+            if (_chkPortsAuto != null) _cfg.ports_auto = _chkPortsAuto.IsChecked == true;
             _cfg.com_port = SelectedPort() ?? "";
             _cfg.baud = SelectedBaud().ToString();
             _cfg.use_serial = _radioSerial.IsChecked == true;
@@ -20811,6 +22083,9 @@ _sidebarCol.Width = new GridLength(58);
             if (_txtRelay != null) _cfg.relay_server = _txtRelay.Text.Trim();
             if (_chkHostCalls != null) _cfg.host_calls = _chkHostCalls.IsChecked == true;
             if (_chkRelayMedia != null) _cfg.relay_media = _chkRelayMedia.IsChecked == true;
+            if (_chkMifiFallback != null) _cfg.mifi_fallback = _chkMifiFallback.IsChecked == true;
+            if (_txtMifiFallbackRelay != null) _cfg.mifi_fallback_relay = _txtMifiFallbackRelay.Text.Trim();
+            if (_chkMifiFallbackTls != null) _cfg.mifi_fallback_require_tls = _chkMifiFallbackTls.IsChecked == true;
             if (_chkPortMap != null) _cfg.relay_port_map = _chkPortMap.IsChecked == true;
             if (_chkNoiseFilter != null) _cfg.noise_filter = _chkNoiseFilter.IsChecked == true;
             if (_chkRecordCalls != null) _cfg.record_calls = _chkRecordCalls.IsChecked == true;
@@ -20910,6 +22185,16 @@ _sidebarCol.Width = new GridLength(58);
             try
             {
                 List<RouteRow> rows = _voip != null ? _voip.RouteRows() : new List<RouteRow>();
+                if (_cfg != null && _cfg.mifi_fallback)
+                {
+                    RouteRow mifi = new RouteRow();
+                    mifi.Name = "mifi";
+                    // The row says "ready" only while the relay socket is actually
+                    // bound to that interface. An enabled-but-idle tick is not a
+                    // live route and must not be drawn as one.
+                    mifi.IsReady = _activeMifiRelay.Length > 0;
+                    rows.Insert(0, mifi);
+                }
                 _lvRoutes.Items.Clear();
                 if (rows.Count == 0)
                 {
@@ -20957,8 +22242,12 @@ _sidebarCol.Width = new GridLength(58);
                 string addr = (_cfg.relay_server != null) ? _cfg.relay_server.Trim() : "";
                 if (addr.Length == 0) return;
                 ProcessStartInfo psi = new ProcessStartInfo(exe);
+                // The agent must not mistake this still-cleaning-up window for a
+                // live one. It waits for --parent-pid before taking the slot; the
+                // sign-in Run key does not pass a parent and keeps the old guard.
                 psi.Arguments = "--agent --home=\"" + Home.Dir.TrimEnd('\\') + "\" --number=" + _myNumber +
-                                " --relay=" + addr;
+                                " --relay=" + addr +
+                                " --parent-pid=" + Process.GetCurrentProcess().Id;
                 psi.WorkingDirectory = Path.GetDirectoryName(exe);
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
@@ -21075,7 +22364,7 @@ _sidebarCol.Width = new GridLength(58);
                 cms.Items.Add("-");
                 System.Windows.Forms.ToolStripMenuItem presMenu = new System.Windows.Forms.ToolStripMenuItem("Presence");
                 string[] presStates = { "available", "busy", "dnd", "away" };
-                string[] presLabels = { "🟢 Available", "🔴 Busy", "⛔ Do Not Disturb", "🟡 Away" };
+                string[] presLabels = { "\uD83D\uDFE2 Available", "\uD83D\uDD34 Busy", "\u26D4 Do Not Disturb", "\uD83D\uDFE1 Away" };
                 for (int pi = 0; pi < presStates.Length; pi++)
                 {
                     string ps = presStates[pi]; string pl = presLabels[pi];
@@ -21212,11 +22501,11 @@ _sidebarCol.Width = new GridLength(58);
             string icon;
             switch (_myPresence)
             {
-                case "busy":   icon = "🔴"; break;
-                case "dnd":    icon = "⛔"; break;
-                case "away":   icon = "🟡"; break;
-                case "incall": icon = "📞"; break;
-                default:       icon = "🟢"; break;
+                case "busy":   icon = "\uD83D\uDD34"; break;
+                case "dnd":    icon = "\u26D4"; break;
+                case "away":   icon = "\uD83D\uDFE1"; break;
+                case "incall": icon = "\uD83D\uDDDE"; break;
+                default:       icon = "\uD83D\uDFE2"; break;
             }
             _btnPresence.Content = icon;
             _btnPresence.ToolTip = "Status: " + _myPresence + (_myStatusText.Length > 0 ? " — " + _myStatusText : "") + "\nClick to change";
@@ -21243,6 +22532,675 @@ _sidebarCol.Width = new GridLength(58);
             _presenceBroadcastTimer.Start();
         }
 
+        // ================= WiFi / MiFi alternate choice =================
+        // Everything below is additive. It runs only when the user opts in
+        // (or the one-shot prompt rule fires) and never changes cellular,
+        // mesh, relay, USSD or CallRouter behaviour.
+
+        private static string PendingFrom(string entry)
+        {
+            int k = entry == null ? -1 : entry.IndexOf('|');
+            return k > 0 ? entry.Substring(0, k) : "";
+        }
+
+        private static string PendingRaw(string entry)
+        {
+            int k = entry == null ? -1 : entry.IndexOf('|');
+            return k >= 0 ? entry.Substring(k + 1) : (entry ?? "");
+        }
+
+        private string MyDisplayName()
+        {
+            string n = _cfg != null ? (_cfg.display_name ?? "") : "";
+            if (n.Trim().Length == 0 && _voip != null) n = _voip.LocalName ?? "";
+            if (n.Trim().Length == 0) n = _myNumber ?? "";
+            return n.Trim();
+        }
+
+        // A non-cellular uplink with an address is what makes "WiFi is
+        // available" a fact rather than a guess.
+        private bool WifiNetworkUp()
+        {
+            try
+            {
+                foreach (NetworkCandidate c in NetworkDiscovery.DetectCandidates())
+                {
+                    if (c == null) continue;
+                    if (c.InterfaceKind == "cellular") continue;
+                    if (!string.IsNullOrEmpty(c.LocalIp) && c.LocalIp != "127.0.0.1") return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void ScheduleWifiPrompt()
+        {
+            // Give auto-connect a chance to finish before calling the modem
+            // "down" - a prompt while it is still opening would be wrong.
+            System.Windows.Threading.DispatcherTimer t = new System.Windows.Threading.DispatcherTimer();
+            t.Interval = TimeSpan.FromSeconds(8);
+            t.Tick += delegate
+            {
+                t.Stop();
+                MaybeShowWifiPrompt();
+            };
+            t.Start();
+        }
+
+        private void MaybeShowWifiPrompt()
+        {
+            if (_wifiPromptShown || _cfg == null) return;
+            bool networkUp = WifiNetworkUp();
+            bool configured = WifiMode.ModemEverConfigured(_cfg.com_port, _cfg.use_serial, _cfg.auto_connect);
+            if (!WifiMode.ShouldPrompt(_cfg.wifi_mode, !_cfg.wifi_prompt,
+                                       _modem.IsOpen, networkUp, configured)) return;
+            ShowWifiPrompt();
+        }
+
+        private void ShowWifiPrompt()
+        {
+            if (_wifiPromptShown || _cfg == null) return;
+            _wifiPromptShown = true;
+            Window w = new Window
+            {
+                Title = "WiFi is available - cellular services are down",
+                Width = 540, Height = 500,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Topmost = true
+            };
+            StackPanel sp = new StackPanel { Margin = new Thickness(22) };
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uD83D\uDCF6 Only WiFi / MiFi is available right now",
+                FontSize = 17, FontWeight = FontWeights.Bold,
+                Foreground = BrushFg, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = "The cellular modem/SIM is down, so carrier USSD and GSM calls cannot run. " +
+                       "Your WiFi/MiFi network is up, so you can keep going on it:",
+                Foreground = BrushFg, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = "  \u2022  Text/chat with app numbers\n" +
+                       "  \u2022  Voice and video calls to app numbers and people on this same network\n" +
+                       "  \u2022  Carrier USSD only if this WiFi gateway supports it (the app checks)",
+                Foreground = BrushSubtext, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 12)
+            });
+            CheckBox dontAsk = new CheckBox
+            {
+                Content = "Don't ask me again (you can re-enable this in Settings)",
+                Foreground = BrushFg,
+                Margin = new Thickness(0, 0, 0, 14)
+            };
+            sp.Children.Add(dontAsk);
+            sp.Children.Add(new TextBlock
+            {
+                Text = "How to switch back: reconnect the modem (Connect bar), then click " +
+                       "\"Switch back to cellular\" on the WiFi banner - or turn WiFi mode off in Settings.",
+                Foreground = BrushSubtext, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 16)
+            });
+            WrapPanel buttons = new WrapPanel();
+            Button cont = MakeButton("Continue with WiFi");
+            cont.Margin = new Thickness(0, 0, 8, 6);
+            cont.Click += delegate { w.DialogResult = true; };
+            Button notNow = MakeButton("Not now");
+            notNow.Margin = new Thickness(0, 0, 8, 6);
+            notNow.Click += delegate { w.DialogResult = false; };
+            buttons.Children.Add(cont);
+            buttons.Children.Add(notNow);
+            sp.Children.Add(buttons);
+            w.Content = sp;
+            bool? res = w.ShowDialog();
+            if (dontAsk.IsChecked == true)
+            {
+                _cfg.wifi_prompt = false;
+                try { _cfg.Save(); } catch { }
+                Log("WiFi prompt turned off. Re-enable it in Settings (wifi_prompt).", BrushGray);
+            }
+            if (res == true) SwitchOnWifiMode();
+        }
+
+        private void ShowWifiBanner(bool show)
+        {
+            if (_wifiBanner == null) return;
+            _wifiBanner.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (show) UpdateWifiBannerText();
+        }
+
+        private void UpdateWifiBannerText()
+        {
+            if (_wifiBannerText == null) return;
+            string tail;
+            if (_wifiDialerInactive)
+                tail = "Carrier USSD is unavailable on this WiFi; app and same-network calls still work.";
+            else if (_wifiUssdSupport == WifiMode.UssdSupport.Yes)
+                tail = "This WiFi gateway supports USSD.";
+            else
+                tail = "WiFi USSD support not verified; app and same-network calls still work.";
+            _wifiBannerText.Text = "WiFi mode is on - cellular services are down. " + tail;
+        }
+
+        private async void RefreshWifiVerdict()
+        {
+            string ip = EffectiveMifiIp();
+            if (string.IsNullOrEmpty(ip))
+            {
+                _wifiUssdReason = "";
+                _wifiUssdSupport = WifiMode.UssdSupport.Unknown;
+                _wifiDialerInactive = false;
+                UpdateWifiBannerText();
+                return;
+            }
+            string probe;
+            try { probe = await Task.Run(delegate { return MifiApi.Probe(ip); }); }
+            catch (Exception ex) { probe = "unreachable:" + ex.Message; }
+            _wifiUssdReason = probe ?? "";
+            _wifiUssdSupport = WifiMode.ClassifyProbe(_wifiUssdReason);
+            bool inactive;
+            WifiMode.DialerState(_cfg != null && _cfg.wifi_mode, _modem.IsOpen, _wifiUssdSupport, out inactive);
+            _wifiDialerInactive = inactive;
+            UpdateWifiBannerText();
+            Log("WiFi gateway " + ip + ": " +
+                (_wifiUssdSupport == WifiMode.UssdSupport.Yes
+                    ? "USSD supported"
+                    : _wifiUssdSupport == WifiMode.UssdSupport.No
+                        ? "no USSD - dialer inactive for carrier codes"
+                        : "USSD not verified (" + _wifiUssdReason + ")"),
+                _wifiUssdSupport == WifiMode.UssdSupport.No ? BrushWarn : BrushGray);
+        }
+
+        private void SwitchOnWifiMode()
+        {
+            if (_cfg == null) _cfg = AppConfig.Load();
+            _cfg.wifi_mode = true;
+            try { _cfg.Save(); } catch { }
+            ShowWifiBanner(true);
+            RefreshWifiVerdict();
+            // WiFi-mesh multi-hop (additive; can be turned off in details).
+            ApplyWifiMesh(_cfg.wifi_mode && _cfg.wifi_mesh);
+            Log("WiFi mode is ON (alternate). Nothing about cellular changed; switch back from the banner or Settings.", BrushAccent);
+            SetStatus("WiFi mode on", BrushAccent);
+        }
+
+        private void ApplyWifiMesh(bool on)
+        {
+            try { if (_voip != null) _voip.EnableWifiMesh(on); } catch { }
+        }
+
+        private void SwitchOffWifiMode()
+        {
+            if (_cfg == null) _cfg = AppConfig.Load();
+            _cfg.wifi_mode = false;
+            try { _cfg.Save(); } catch { }
+            _wifiDialerInactive = false;
+            ShowWifiBanner(false);
+            ApplyWifiMesh(false);
+            Log("WiFi mode is OFF. Reconnect the modem (Connect bar) for carrier USSD and GSM calls.", BrushAccent);
+            SetStatus("WiFi mode off", BrushAccent);
+        }
+
+        private void ShowWifiDetails()
+        {
+            if (_cfg == null) _cfg = AppConfig.Load();
+            Window w = new Window
+            {
+                Title = "WiFi / MiFi - alternate routes",
+                Width = 580, Height = 700,
+                ResizeMode = ResizeMode.CanResize,
+                MinWidth = 500, MinHeight = 460,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen
+            };
+            StackPanel sp = new StackPanel { Margin = new Thickness(18) };
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uD83D\uDCF6 WiFi / MiFi",
+                FontSize = 17, FontWeight = FontWeights.Bold,
+                Foreground = BrushFg, Margin = new Thickness(0, 0, 0, 8)
+            });
+
+            TextBlock status = new TextBlock { Foreground = BrushSubtext, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+            TextBlock verdict = new TextBlock { Foreground = BrushFg, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
+            Action refresh = delegate
+            {
+                bool inactive;
+                string v = WifiMode.DialerState(_cfg.wifi_mode, _modem.IsOpen, _wifiUssdSupport, out inactive);
+                verdict.Text = v;
+                verdict.Foreground = inactive ? BrushError : BrushFg;
+                string ip = EffectiveMifiIp();
+                status.Text =
+                    "Mode: " + (_cfg.wifi_mode ? "WiFi alternate ON" : "cellular (default)") + "\n" +
+                    "Modem: " + (_modem.IsOpen ? "connected" : "down / not connected") + "\n" +
+                    "WiFi uplink: " + (WifiNetworkUp() ? "up" : "not detected") + "\n" +
+                    "MiFi gateway: " + (string.IsNullOrEmpty(ip) ? "not set" : ip) +
+                    (_wifiUssdReason.Length > 0 ? "\nUSSD probe: " + _wifiUssdReason : "");
+            };
+            refresh();
+            sp.Children.Add(status);
+            sp.Children.Add(verdict);
+
+            // ── WiFi mesh: use connected devices as relays and hops ───────
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uD83D\uDD17 WiFi mesh hops",
+                FontWeight = FontWeights.Bold, Foreground = BrushFg,
+                Margin = new Thickness(0, 10, 0, 4)
+            });
+            TextBlock meshStatus = new TextBlock { Foreground = BrushSubtext, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) };
+            CheckBox meshOn = new CheckBox
+            {
+                Content = "Use connected devices as relays and hops (packets encrypted end-to-end; only the destination decrypts)",
+                Foreground = BrushFg,
+                IsChecked = _cfg.wifi_mesh,
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            Action refreshMesh = delegate
+            {
+                bool enabled = _voip != null && _voip.WifiMeshEnabled;
+                int peers = _voip != null && _voip.WifiMesh != null ? _voip.WifiMesh.PeerCount : 0;
+                int fwd = _voip != null && _voip.WifiMesh != null ? _voip.WifiMesh.Forwarded : 0;
+                int mfwd = _voip != null && _voip.WifiMesh != null ? _voip.WifiMesh.MediaForwarded : 0;
+                int del = _voip != null && _voip.WifiMesh != null ? _voip.WifiMesh.Delivered : 0;
+                int refu = _voip != null && _voip.WifiMesh != null ? _voip.WifiMesh.Refused : 0;
+                meshStatus.Text =
+                    "Mesh: " + (enabled ? "ON" : "off") + "\n" +
+                    "Usable peers on this network: " + peers + "\n" +
+                    "Packets forwarded (signaling): " + fwd + "   media: " + mfwd + "\n" +
+                    "Delivered to us: " + del + "   refused: " + refu + "\n" +
+                    "Honest: a hop sees packet size, timing and routing header; it cannot open payloads. " +
+                    "Peer key trust is first-use (TOFU), no directory authority.";
+            };
+            meshOn.Checked += delegate
+            {
+                _cfg.wifi_mesh = true;
+                try { _cfg.Save(); } catch { }
+                ApplyWifiMesh(_cfg.wifi_mode && _cfg.wifi_mesh);
+                refreshMesh();
+            };
+            meshOn.Unchecked += delegate
+            {
+                _cfg.wifi_mesh = false;
+                try { _cfg.Save(); } catch { }
+                ApplyWifiMesh(false);
+                refreshMesh();
+            };
+            sp.Children.Add(meshOn);
+            sp.Children.Add(meshStatus);
+            Button scanMesh = MakeButton("Scan mesh hops");
+            scanMesh.Margin = new Thickness(0, 0, 8, 6);
+            scanMesh.Click += delegate { refreshMesh(); };
+            sp.Children.Add(scanMesh);
+            refreshMesh();
+
+            WrapPanel top = new WrapPanel();
+            Button check = MakeButton("Check WiFi USSD support");
+            check.Margin = new Thickness(0, 0, 8, 6);
+            check.Click += async delegate
+            {
+                check.IsEnabled = false;
+                string ip = EffectiveMifiIp();
+                string probe;
+                try
+                {
+                    probe = string.IsNullOrEmpty(ip) ? "" : await Task.Run(delegate { return MifiApi.Probe(ip); });
+                }
+                catch (Exception ex) { probe = "unreachable:" + ex.Message; }
+                _wifiUssdReason = probe ?? "";
+                _wifiUssdSupport = WifiMode.ClassifyProbe(_wifiUssdReason);
+                bool ina;
+                WifiMode.DialerState(_cfg.wifi_mode, _modem.IsOpen, _wifiUssdSupport, out ina);
+                _wifiDialerInactive = ina;
+                UpdateWifiBannerText();
+                refresh();
+                check.IsEnabled = true;
+            };
+            top.Children.Add(check);
+
+            Button useWifi = MakeButton(_cfg.wifi_mode ? "WiFi mode is ON" : "Use WiFi now");
+            useWifi.Margin = new Thickness(0, 0, 8, 6);
+            useWifi.IsEnabled = !_cfg.wifi_mode;
+            Button backCell = MakeButton("Switch back to cellular");
+            backCell.Margin = new Thickness(0, 0, 8, 6);
+            backCell.IsEnabled = _cfg.wifi_mode;
+            useWifi.Click += delegate
+            {
+                SwitchOnWifiMode();
+                useWifi.IsEnabled = false;
+                useWifi.Content = "WiFi mode is ON";
+                backCell.IsEnabled = true;
+                refresh();
+            };
+            backCell.Click += delegate
+            {
+                SwitchOffWifiMode();
+                backCell.IsEnabled = false;
+                useWifi.IsEnabled = true;
+                useWifi.Content = "Use WiFi now";
+                refresh();
+            };
+            top.Children.Add(useWifi);
+            top.Children.Add(backCell);
+            sp.Children.Add(top);
+
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uD83D\uDC64 Your name (what others see)",
+                FontWeight = FontWeights.Bold, Foreground = BrushFg,
+                Margin = new Thickness(0, 10, 0, 4)
+            });
+            WrapPanel nameRow = new WrapPanel();
+            TextBox nameBox = MakeTextBox(240);
+            nameBox.Text = _cfg.display_name ?? "";
+            nameBox.Margin = new Thickness(0, 0, 8, 6);
+            nameBox.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Display name");
+            nameRow.Children.Add(nameBox);
+            Button saveName = MakeButton("Save name");
+            saveName.Margin = new Thickness(0, 0, 8, 6);
+            saveName.Click += delegate
+            {
+                string n = (nameBox.Text ?? "").Trim();
+                _cfg.display_name = n;
+                try { _cfg.Save(); } catch { }
+                if (_voip != null) _voip.LocalName = n;
+                Log("Display name set to " + (n.Length == 0 ? "(none)" : n) + ". Peers see this on the network.", BrushAccent);
+                SetStatus("Name saved", BrushAccent);
+            };
+            nameRow.Children.Add(saveName);
+            sp.Children.Add(nameRow);
+
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\u2795 Add someone (they accept or reject)",
+                FontWeight = FontWeights.Bold, Foreground = BrushFg,
+                Margin = new Thickness(0, 10, 0, 4)
+            });
+            WrapPanel addRow = new WrapPanel();
+            TextBox reqNum = MakeTextBox(180);
+            reqNum.Margin = new Thickness(0, 0, 8, 6);
+            reqNum.ToolTip = "Their app number (e.g. 700-XXXXXXX)";
+            reqNum.SetValue(System.Windows.Automation.AutomationProperties.NameProperty, "Request app number");
+            addRow.Children.Add(reqNum);
+            Button sendReq = MakeButton("Send request");
+            sendReq.Margin = new Thickness(0, 0, 8, 6);
+            sendReq.Click += delegate
+            {
+                string target = SanitizeNumber(reqNum.Text ?? "");
+                if (target.Length < 3)
+                {
+                    Log("Type their app number first (e.g. 700-XXXXXXX). Same-network calls work from the list below.", BrushWarn);
+                    return;
+                }
+                SendFriendRequest(target);
+            };
+            addRow.Children.Add(sendReq);
+            sp.Children.Add(addRow);
+
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uD83D\uDD0D People on this network",
+                FontWeight = FontWeights.Bold, Foreground = BrushFg,
+                Margin = new Thickness(0, 10, 0, 4)
+            });
+            StackPanel peerList = new StackPanel();
+            Action scan = null;
+            scan = delegate
+            {
+                peerList.Children.Clear();
+                int shown = 0;
+                List<VoipPeer> peers = null;
+                try { peers = _voip == null ? null : _voip.Peers; } catch { }
+                if (peers != null)
+                {
+                    foreach (VoipPeer p in peers)
+                    {
+                        if (p == null || string.IsNullOrEmpty(p.Ip)) continue;
+                        shown++;
+                        string nm = string.IsNullOrEmpty(p.Name) ? (string.IsNullOrEmpty(p.Number) ? p.Ip : p.Number) : p.Name;
+                        string num = p.Number ?? "";
+                        string ip = p.Ip ?? "";
+                        DockPanel row = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 3, 0, 3) };
+                        Button bVideo = MakeButton("Video");
+                        bVideo.Margin = new Thickness(4, 0, 0, 0);
+                        bVideo.Click += delegate { try { _voip.StartCall(ip, true); } catch (Exception ex) { Log("Call failed: " + ex.Message, BrushError); } };
+                        DockPanel.SetDock(bVideo, Dock.Right);
+                        row.Children.Add(bVideo);
+                        Button bVoice = MakeButton("Voice");
+                        bVoice.Margin = new Thickness(4, 0, 0, 0);
+                        bVoice.Click += delegate { try { _voip.StartCall(ip, false); } catch (Exception ex) { Log("Call failed: " + ex.Message, BrushError); } };
+                        DockPanel.SetDock(bVoice, Dock.Right);
+                        row.Children.Add(bVoice);
+                        Button bChat = MakeButton("Chat");
+                        bChat.Margin = new Thickness(4, 0, 0, 0);
+                        string cnm = nm, cnum = num.Length > 0 ? num : ip;
+                        bChat.Click += delegate { HubOpenContact(cnm, cnum); };
+                        DockPanel.SetDock(bChat, Dock.Right);
+                        row.Children.Add(bChat);
+                        row.Children.Add(new TextBlock
+                        {
+                            Text = nm + (num.Length > 0 ? " (" + num + ")" : "") + "  \u2022  " + ip,
+                            Foreground = BrushFg, VerticalAlignment = VerticalAlignment.Center,
+                            TextTrimming = TextTrimming.CharacterEllipsis
+                        });
+                        peerList.Children.Add(row);
+                    }
+                }
+                if (shown == 0)
+                    peerList.Children.Add(new TextBlock
+                    {
+                        Text = "No one seen yet. Keep the app open on the other device on this WiFi; they appear within a few seconds.",
+                        Foreground = BrushSubtext, TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 2, 0, 4)
+                    });
+            };
+            scan();
+            sp.Children.Add(peerList);
+            Button rescan = MakeButton("Scan again");
+            rescan.Margin = new Thickness(0, 4, 0, 6);
+            rescan.Click += delegate { scan(); };
+            sp.Children.Add(rescan);
+
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uD83D\uDCEC Pending friend requests",
+                FontWeight = FontWeights.Bold, Foreground = BrushFg,
+                Margin = new Thickness(0, 10, 0, 4)
+            });
+            StackPanel pending = new StackPanel();
+            Action rebuildPending = null;
+            rebuildPending = delegate
+            {
+                pending.Children.Clear();
+                if (_pendingFreq.Count == 0)
+                {
+                    pending.Children.Add(new TextBlock { Text = "None right now.", Foreground = BrushSubtext });
+                    return;
+                }
+                List<string> copy = new List<string>(_pendingFreq);
+                foreach (string entry in copy)
+                {
+                    string entryFrom = PendingFrom(entry);
+                    string raw = PendingRaw(entry);
+                    string nm = WifiMode.RequestName(raw);
+                    string num = WifiMode.RequestNumber(raw);
+                    if (nm.Length == 0) nm = num;
+                    DockPanel row = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 2, 0, 2) };
+                    Button rej = MakeButton("Reject");
+                    rej.Margin = new Thickness(4, 0, 0, 0);
+                    string rraw = raw, rfrom = entryFrom;
+                    rej.Click += delegate
+                    {
+                        _pendingFreq.Remove(entry);
+                        RejectFriendRequest(rfrom, rraw);
+                        rebuildPending();
+                    };
+                    DockPanel.SetDock(rej, Dock.Right);
+                    row.Children.Add(rej);
+                    Button acc = MakeButton("Accept");
+                    acc.Margin = new Thickness(4, 0, 0, 0);
+                    acc.Click += delegate
+                    {
+                        _pendingFreq.Remove(entry);
+                        AcceptFriendRequest(rfrom, rraw);
+                        rebuildPending();
+                    };
+                    DockPanel.SetDock(acc, Dock.Right);
+                    row.Children.Add(acc);
+                    row.Children.Add(new TextBlock { Text = nm + " (" + num + ")", Foreground = BrushFg, VerticalAlignment = VerticalAlignment.Center });
+                    pending.Children.Add(row);
+                }
+            };
+            rebuildPending();
+            sp.Children.Add(pending);
+
+            Button close = MakeButton("Close");
+            close.Margin = new Thickness(0, 14, 0, 0);
+            close.Click += delegate { w.Close(); };
+            sp.Children.Add(close);
+
+            w.Content = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = sp
+            };
+            w.ShowDialog();
+        }
+
+        private void SendFriendRequestFromFields()
+        {
+            string num = _txtCNum == null ? "" : SanitizeNumber(_txtCNum.Text);
+            if (num.Length < 3)
+            {
+                Log("Type the person's app number first (e.g. 700-XXXXXXX), then Send request.", BrushWarn);
+                return;
+            }
+            SendFriendRequest(num);
+        }
+
+        private void SendFriendRequest(string target)
+        {
+            if (_voip == null) { Log("Chat is not ready yet - try again in a moment.", BrushWarn); return; }
+            bool ok = false;
+            try { ok = _voip.SendChat(target, WifiMode.BuildRequest(MyDisplayName(), _myNumber)); } catch { }
+            if (ok)
+            {
+                Log("Friend request sent to " + target + ". Waiting for them to accept.", BrushAccent);
+                SetStatus("Friend request sent", BrushAccent);
+            }
+            else
+                Log("Could not reach " + target + ". The relay must be connected (or a WiFi-mesh route); same-network calls still work from the list.", BrushWarn);
+        }
+
+        private void HandleFriendRequest(string from, string raw)
+        {
+            string name = WifiMode.RequestName(raw);
+            string number = WifiMode.RequestNumber(raw);
+            if (number.Length == 0) return;
+            foreach (string entry in _pendingFreq)
+                if (WifiMode.RequestNumber(PendingRaw(entry)) == number) return;
+            _pendingFreq.Add(from + "|" + raw);
+            if (name.Length == 0) name = number;
+            Log("\uD83D\uDC65 " + name + " (" + number + ") wants to add you.", BrushAccent);
+            SetStatus("Friend request from " + name, BrushAccent);
+            ShowFriendRequestDialog(from, raw, name, number);
+        }
+
+        private void HandleFriendResponse(string from, string raw)
+        {
+            string name = WifiMode.ResponseName(raw);
+            string number = WifiMode.ResponseNumber(raw);
+            if (name.Length == 0) name = number.Length > 0 ? number : from;
+            if (WifiMode.ResponseAccepted(raw))
+            {
+                if (number.Length > 0) AddContactFromCard(name, number, "Request");
+                Log("\u2705 " + name + " accepted your friend request. Chat and calls are ready.", BrushSuccess);
+                SetStatus(name + " accepted", BrushSuccess);
+                if (number.Length > 0) HubOpenContact(name, number);
+            }
+            else
+            {
+                Log(name + " rejected your friend request. Nothing was added.", BrushGray);
+                SetStatus("Friend request rejected", BrushGray);
+            }
+        }
+
+        private void ShowFriendRequestDialog(string from, string raw, string name, string number)
+        {
+            Window w = new Window
+            {
+                Title = "Friend request",
+                Width = 430, Height = 280,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Topmost = true
+            };
+            StackPanel sp = new StackPanel { Margin = new Thickness(18) };
+            sp.Children.Add(new TextBlock
+            {
+                Text = "\uD83D\uDC65 " + name, FontSize = 16, FontWeight = FontWeights.Bold,
+                Foreground = BrushFg, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = number + " wants to add you as a contact so you can chat, call and video call.",
+                Foreground = BrushSubtext, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 16)
+            });
+            WrapPanel bp = new WrapPanel();
+            Button yes = MakeButton("Accept");
+            yes.Margin = new Thickness(0, 0, 8, 6);
+            yes.Click += delegate { w.DialogResult = true; };
+            Button no = MakeButton("Reject");
+            no.Margin = new Thickness(0, 0, 8, 6);
+            no.Click += delegate { w.DialogResult = false; };
+            bp.Children.Add(yes);
+            bp.Children.Add(no);
+            sp.Children.Add(bp);
+            w.Content = sp;
+            bool? r = w.ShowDialog();
+            for (int i = _pendingFreq.Count - 1; i >= 0; i--)
+            {
+                string entry = _pendingFreq[i];
+                if (PendingFrom(entry) == from && PendingRaw(entry) == raw) _pendingFreq.RemoveAt(i);
+            }
+            if (r == true) AcceptFriendRequest(from, raw);
+            else if (r == false) RejectFriendRequest(from, raw);
+        }
+
+        private void AcceptFriendRequest(string from, string raw)
+        {
+            string name = WifiMode.RequestName(raw);
+            string number = WifiMode.RequestNumber(raw);
+            if (name.Length == 0) name = number.Length > 0 ? number : from;
+            if (number.Length > 0) AddContactFromCard(name, number, "Request");
+            if (!string.IsNullOrEmpty(from)) ReplyFriendResponse(from, true);
+            if (!string.IsNullOrEmpty(number)) HubOpenContact(name, number);
+            Log("Accepted " + name + ". They can now chat and call you.", BrushSuccess);
+            SetStatus("Friend request accepted", BrushSuccess);
+        }
+
+        private void RejectFriendRequest(string from, string raw)
+        {
+            string name = WifiMode.RequestName(raw);
+            if (name.Length == 0) name = WifiMode.RequestNumber(raw);
+            if (!string.IsNullOrEmpty(from)) ReplyFriendResponse(from, false);
+            Log("Rejected the friend request from " + name + ". Nothing was added.", BrushGray);
+            SetStatus("Friend request rejected", BrushGray);
+        }
+
+        private void ReplyFriendResponse(string from, bool accepted)
+        {
+            if (_voip == null || string.IsNullOrEmpty(from)) return;
+            try { _voip.SendChat(from, WifiMode.BuildResponse(MyDisplayName(), _myNumber, accepted)); } catch { }
+        }
+
         private void HandlePresenceMessage(string from, string payload)
         {
             // payload = "PRESENCE|state|statusText"
@@ -21258,11 +23216,11 @@ _sidebarCol.Width = new GridLength(58);
                 string icon2;
                 switch (state)
                 {
-                    case "busy":   icon2 = "🔴 Busy"; break;
-                    case "dnd":    icon2 = "⛔ DND"; break;
-                    case "away":   icon2 = "🟡 Away"; break;
-                    case "incall": icon2 = "📞 In call"; break;
-                    default:       icon2 = "🟢 Online"; break;
+                    case "busy":   icon2 = "\uD83D\uDD34 Busy"; break;
+                    case "dnd":    icon2 = "\u26D4 DND"; break;
+                    case "away":   icon2 = "\uD83D\uDFE1 Away"; break;
+                    case "incall": icon2 = "\uD83D\uDDDE In call"; break;
+                    default:       icon2 = "\uD83D\uDFE2 Online"; break;
                 }
                 _hubPane3ContactMeta.Text = icon2 + (text.Length > 0 ? " — " + text : "");
             }

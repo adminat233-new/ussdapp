@@ -36,7 +36,7 @@ namespace UssdApp
 
         static McpEngine()
         {
-            RegisterTool("get_system_telemetry", "Retrieve CPU, memory, uptime, and system diagnostics", "{}", false);
+            RegisterTool("get_system_telemetry", "Retrieve CPU, memory, hostname, local IP, auto-detected gateway, GPS/PCB port candidates, uptime, and system diagnostics", "{}", false);
             RegisterTool("query_device_location", "Determine GPS/Network coordinates using Windows Location API & IP fallback", "{}", true);
             RegisterTool("trigger_security_alarm", "Emit audible alert chime pulses to pinpoint a lost or stolen device", "{\"rings\":\"number\"}", true);
             RegisterTool("lock_workstation", "Engage local Windows workstation lock screen via native OS API", "{}", true);
@@ -115,16 +115,28 @@ namespace UssdApp
 
                 McpToolDefinition def = _tools[toolName];
 
-                // Map MCP tool to RemoteControl command
+                // Map MCP tool to RemoteControl command. A dangerous tool never
+                // inherits a prior approval of the plain RC command with the same
+                // name: the manifest flag is a policy, not documentation.
                 string rcCommand = MapMcpToRemoteControlCommand(toolName);
-                string reqId = rc.Request(callerIdentity ?? "mcp_client", rcCommand, paramsArg);
+                bool autoApproved;
+                string reqId = rc.Request(callerIdentity ?? "mcp_client", rcCommand, paramsArg,
+                    !def.IsDangerous, out autoApproved, "mcp");
 
                 if (string.IsNullOrEmpty(reqId))
                 {
                     return "{\"jsonrpc\":\"2.0\",\"id\":" + (id ?? "null") + ",\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Tool execution rejected or rate-limited.\"}]}}";
                 }
 
-                return "{\"jsonrpc\":\"2.0\",\"id\":" + (id ?? "null") + ",\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"Queued for consent approval (not yet executed). Consent gate ID: " + reqId + "\"}]}}";
+                string acceptance = autoApproved
+                    ? "Execution started under previously approved consent for this peer and command."
+                    : "Queued for consent approval (not yet executed).";
+                string text = acceptance + " Consent gate ID: " + reqId +
+                    ". This is the acceptance only; the terminal result arrives once as " +
+                    "RCMD_RES|mcpresult|" + reqId + "|<text>.";
+                return "{\"jsonrpc\":\"2.0\",\"id\":" + (id ?? "null") +
+                    ",\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"" +
+                    Q(text) + "\"}]}}";
             }
 
             return ErrorResponse(id, -32601, "Unsupported method: " + method);

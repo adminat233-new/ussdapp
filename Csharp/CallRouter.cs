@@ -51,6 +51,14 @@ namespace UssdApp
         // User-supplied bridging, off unless configured.
         public bool GatewayConfigured;
         public string GatewayName = "";
+
+        // The airtime guard's verdict about the SIM (AirtimeGuard). When
+        // set, the cellular path is refused even though the modem could
+        // dial: a spent daily budget must not become a surprise charge.
+        // It applies ONLY to the paid path - app numbers and mesh peers
+        // are free, so free stays free whatever the budget says.
+        public bool PaidBlocked;
+        public string PaidWhy = "";
     }
 
     public sealed class EgressDecision
@@ -117,7 +125,11 @@ namespace UssdApp
                 return d;
             }
 
-            // ── 3. Cellular, when the SIM can actually place it ───────────────
+            // ── 3. Cellular, when the SIM can actually place it AND today's
+            // airtime budget allows the spend. A blocked budget falls
+            // through to the gateway (the user's own bridge, outside this
+            // budget) and then to None with the guard's own words, so the
+            // refusal names the cap rather than the SIM.
             if (r.Pref == TransportPref.PreferApp && meshPossible && !r.PeerOnMesh)
             {
                 d.Path = EgressPath.None;
@@ -126,7 +138,7 @@ namespace UssdApp
                         "appears in the directory.";
                 return d;
             }
-            if (cellularPossible)
+            if (cellularPossible && !r.PaidBlocked)
             {
                 d.Path = EgressPath.Cellular;
                 d.Why = "Dialling through the modem on your SIM.";
@@ -144,6 +156,15 @@ namespace UssdApp
 
             // ── 5. Nothing. Say exactly what is missing ───────────────────────
             d.Path = EgressPath.None;
+            if (cellularPossible && r.PaidBlocked)
+            {
+                d.Why = string.IsNullOrEmpty(r.PaidWhy)
+                    ? "The airtime guard has blocked today's SIM budget."
+                    : r.PaidWhy;
+                d.Fix = "Raise or turn off the daily cap in Settings > Communication, or call them " +
+                        "over the mesh - app-to-app never touches the SIM.";
+                return d;
+            }
             d.Why = DescribeCellularBlock(r);
             d.Fix = "Insert a working SIM, or add a bridging provider you already pay for " +
                     "(Settings > Communication), or ask the other side to open the app so you " +

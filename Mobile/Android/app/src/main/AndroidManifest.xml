@@ -14,7 +14,8 @@
     </queries>
     <application
         android:theme="@style/AppTheme"
-        android:label="USSD Manager">
+        android:allowBackup="true"
+        android:label="USSD Manager Pro">
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

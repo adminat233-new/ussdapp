@@ -94,28 +94,36 @@ $env:USSD_TRACE = '1'
 # --- the hub first, then the two leaves that dial it -------------------------
 $nodeM = Start-Process -FilePath (Join-Path $dirM 'UssdApp.exe') `
   -ArgumentList @('--serve', "--port=$portM", "--home=$dirM", '--relay-policy=everyone', `
-                  '--serve-timeout=170') `
+                  '--serve-timeout=480') `
   -WorkingDirectory $dirM -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $outM -RedirectStandardError (Join-Path $dirM 'relay_err.txt')
 Start-Sleep -Milliseconds 800
 $nodeA = Start-Process -FilePath (Join-Path $dirA 'UssdApp.exe') `
   -ArgumentList @('--serve', "--port=$portA", "--home=$dirA", '--relay-policy=everyone', `
-                  "--relay-peers=127.0.0.1:$portM", '--relay-onion=force', '--serve-timeout=170') `
+                  "--relay-peers=127.0.0.1:$portM", '--relay-onion=force', '--serve-timeout=480') `
   -WorkingDirectory $dirA -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $outA -RedirectStandardError (Join-Path $dirA 'relay_err.txt')
 $nodeB = Start-Process -FilePath (Join-Path $dirB 'UssdApp.exe') `
   -ArgumentList @('--serve', "--port=$portB", "--home=$dirB", '--relay-policy=everyone', `
-                  "--relay-peers=127.0.0.1:$portM", '--relay-onion=force', '--serve-timeout=170') `
+                  "--relay-peers=127.0.0.1:$portM", '--relay-onion=force', '--serve-timeout=480') `
   -WorkingDirectory $dirB -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $outB -RedirectStandardError (Join-Path $dirB 'relay_err.txt')
 
 $linked = $false
-$ready = (Get-Date).AddSeconds(40)
+# A cold profile has taken >150 s to reach its first log line on this machine.
+# The old 40 s gate sampled before the hub had flushed its incoming-link lines,
+# even though the final hub status showed links=2 and onion traffic flowed.
+$ready = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $ready) {
   $ta = Read-Text $outA; $tb = Read-Text $outB; $tm = Read-Text $outM
   if ($ta -match 'Link up' -and $tb -match 'Link up' -and ($tm -match 'Link up \(incoming\)')) { $linked = $true; break }
   if ($nodeA.HasExited -or $nodeB.HasExited -or $nodeM.HasExited) { break }
   Start-Sleep -Milliseconds 250
+}
+if (-not $linked) {
+  'diagnostic: A tail:'; Get-Content -LiteralPath $outA -Tail 12 -ErrorAction SilentlyContinue
+  'diagnostic: B tail:'; Get-Content -LiteralPath $outB -Tail 12 -ErrorAction SilentlyContinue
+  'diagnostic: hub tail:'; Get-Content -LiteralPath $outM -Tail 12 -ErrorAction SilentlyContinue
 }
 'three relay processes, both leaves on the hub: ' + $linked
 

@@ -26,7 +26,7 @@ set CS=%~dp0..\Csharp
   /r:System.Management.dll /r:System.Windows.Forms.dll ^
   /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Xml.dll ^
   "%CS%\UssdApp.cs" "%CS%\VoipService.cs" "%CS%\Tnsrl.cs" "%CS%\CallServer.cs" ^
-  "%CS%\Security.cs" "%CS%\TrackerBridge.cs" "%~dp0..\Csharp\RemoteControl.cs" "%CS%\Transport.cs" "%CS%\StickerSync.cs" "%CS%\Transcribe.cs" "%CS%\Radio.cs" "%CS%\CallRouter.cs" "%CS%\NumberLease.cs" "%CS%\Theme.cs" "%CS%\ConnectionHelper.cs" "%CS%\McpEngine.cs" "%CS%\DerpEngine.cs" "%CS%\PqCrypto.cs" ^
+  "%CS%\Security.cs" "%CS%\TrackerBridge.cs" "%~dp0..\Csharp\RemoteControl.cs" "%CS%\Transport.cs" "%CS%\StickerSync.cs" "%CS%\Transcribe.cs" "%CS%\Radio.cs" "%CS%\CallRouter.cs" "%CS%\AirtimeGuard.cs" "%CS%\WifiMode.cs" "%CS%\WifiMesh.cs" "%CS%\NumberLease.cs" "%CS%\Theme.cs" "%CS%\ConnectionHelper.cs" "%CS%\McpEngine.cs" "%CS%\DerpEngine.cs" "%CS%\PqCrypto.cs" ^
   "%~dp0conf_mixer_test.cs"
 if errorlevel 1 (
     echo CONF TEST BUILD FAILED

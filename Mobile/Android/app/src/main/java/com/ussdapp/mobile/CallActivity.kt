@@ -678,7 +678,7 @@ class CallActivity : Activity() {
         }
         startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, "Join my private USSD Manager call:\n$code")
+            putExtra(Intent.EXTRA_TEXT, "Join my private USSD Manager Pro call:\n$code")
         }, "Share call invitation"))
     }
 

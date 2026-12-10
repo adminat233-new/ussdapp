@@ -1,0 +1,8 @@
+DO NOT SEND THIS FOLDER TO A PCB MANUFACTURER.
+
+This is a datasheet-backed CM5 pin map + concept schematic/placement + netlist.
+It has no routed tracks/vias, no real non-CM5 footprints, no DRC signoff, no
+Gerber/drill/XY/STEP fabrication package, and remaining TBD assignments.
+
+Send only:
+  ..\MECHANICAL_PROTOTYPE_FAB_READY\prototype_plate_gerbers.zip

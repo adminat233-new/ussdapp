@@ -2,15 +2,43 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
   <!-- =======================================================================
-       USSD Manager Pro v4.1 — Control Styles
-       Exact match to the website (Tailwind CSS reference design)
+       USSD Manager Pro - Control Styles (v5 design system)
+       Base: website reference design (Tailwind slate/blue)
          Font:         Inter (falls back to Segoe UI / system-ui)
          border-radius: rounded-xl = 12px, rounded-2xl = 16px
          brand blue:   #2563EB  (blue-600)
          slate-900:    #0F172A
          slate-500:    #64748B
          slate-200:    #E2E8F0
-  ======================================================================= -->
+
+       v5 adds, all sourced from Theme.cs (registered in Theme.Init, so
+       every DynamicResource below resolves before the first render):
+         RadiusSm/Md/Lg/Xl/Pill   corner radii, one scale for everything
+         Font*                    type scale for code-built UI
+         Space1..6                4px spacing grid
+         PressWash                press feedback that adapts to the theme
+         CardShadow/FloatShadow   elevation (from the theme .xaml files)
+
+       Motion rules used by the templates:
+         - Hover and press fade a wash OVER the surface but UNDER the
+           content (120 ms / 80 ms), so labels are never covered and a
+           state change has a duration instead of snapping.
+         - Keyboard focus draws AppFocusVisual: a rounded ring in the
+           theme's text colour, visible on neutral, accent and danger
+           surfaces alike. It appears only for keyboard navigation.
+       ======================================================================= -->
+
+  <!-- ── Keyboard focus ring (FocusVisualStyle) ──────────────────────────── -->
+  <Style x:Key="AppFocusVisual">
+    <Setter Property="Control.Template">
+      <Setter.Value>
+        <ControlTemplate>
+          <Border Background="Transparent" BorderBrush="{DynamicResource TextBrush}"
+                  BorderThickness="2" CornerRadius="12" Margin="2"/>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
 
   <!-- ── Default Button (matches website's plain border button) ──────────── -->
   <Style TargetType="{x:Type Button}">
@@ -24,30 +52,69 @@
     <Setter Property="FontWeight"             Value="SemiBold"/>
     <Setter Property="MinHeight"              Value="36"/>
     <Setter Property="Cursor"                 Value="Hand"/>
+    <Setter Property="FocusVisualStyle"       Value="{StaticResource AppFocusVisual}"/>
     <Setter Property="SnapsToDevicePixels"    Value="True"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
-          <Border x:Name="Bd"
-                  Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="12"
-                  Padding="{TemplateBinding Padding}"
-                  SnapsToDevicePixels="True">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+          <Grid RenderTransformOrigin="0.5,0.5">
+            <Border x:Name="Bd"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    SnapsToDevicePixels="True"/>
+            <Border x:Name="Hov" Background="{DynamicResource ChromeBrush}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Prs" Background="{DynamicResource PressWash}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="False"
                               TextBlock.Foreground="{TemplateBinding Foreground}"
                               TextBlock.FontFamily="Inter, Segoe UI, system-ui"
                               TextBlock.FontSize="{TemplateBinding FontSize}"
                               TextBlock.FontWeight="{TemplateBinding FontWeight}"/>
-          </Border>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ChromeBrush}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="1" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Bd" Property="Background" Value="{DynamicResource KeypadPress}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0.16" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsKeyboardFocused" Value="True">
               <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
@@ -69,20 +136,57 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="1" CornerRadius="12" Padding="{TemplateBinding Padding}">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+          <Grid RenderTransformOrigin="0.5,0.5">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="{DynamicResource RadiusMd}"/>
+            <Border x:Name="Hov" Background="{DynamicResource AccentHover}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Prs" Background="{DynamicResource PressWash}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="False" TextBlock.Foreground="{TemplateBinding Foreground}"
                               TextBlock.FontFamily="Inter, Segoe UI" TextBlock.FontSize="{TemplateBinding FontSize}"
                               TextBlock.FontWeight="{TemplateBinding FontWeight}"/>
-          </Border>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHover}"/>
-              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentHover}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="1" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
-              <Setter TargetName="Bd" Property="Opacity" Value="0.9"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0.16" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Opacity" Value="0.45"/>
@@ -100,19 +204,57 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="1" CornerRadius="12" Padding="{TemplateBinding Padding}">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+          <Grid RenderTransformOrigin="0.5,0.5">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="{DynamicResource RadiusMd}"/>
+            <Border x:Name="Hov" Background="{DynamicResource CallHover}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Prs" Background="{DynamicResource PressWash}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="False" TextBlock.Foreground="White"
                               TextBlock.FontFamily="Inter, Segoe UI" TextBlock.FontSize="{TemplateBinding FontSize}"
                               TextBlock.FontWeight="{TemplateBinding FontWeight}"/>
-          </Border>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CallHover}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="1" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
-              <Setter TargetName="Bd" Property="Opacity" Value="0.9"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0.16" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Opacity" Value="0.45"/>
@@ -130,16 +272,57 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="1" CornerRadius="12" Padding="{TemplateBinding Padding}">
-            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
+          <Grid RenderTransformOrigin="0.5,0.5">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="{DynamicResource RadiusMd}"/>
+            <Border x:Name="Hov" Background="{DynamicResource DangerHover}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Prs" Background="{DynamicResource PressWash}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="False" TextBlock.Foreground="White"
                               TextBlock.FontFamily="Inter, Segoe UI" TextBlock.FontSize="{TemplateBinding FontSize}"
                               TextBlock.FontWeight="{TemplateBinding FontWeight}"/>
-          </Border>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource DangerHover}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="1" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0.16" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Opacity" Value="0.45"/>
@@ -176,25 +359,63 @@
     <Setter Property="FontSize"           Value="20"/>
     <Setter Property="FontWeight"         Value="Bold"/>
     <Setter Property="Cursor"             Value="Hand"/>
+    <Setter Property="FocusVisualStyle"   Value="{StaticResource AppFocusVisual}"/>
     <Setter Property="SnapsToDevicePixels" Value="True"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="16"
-                  SnapsToDevicePixels="True">
+          <Grid RenderTransformOrigin="0.5,0.5">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="{DynamicResource RadiusLg}"
+                    SnapsToDevicePixels="True"/>
+            <Border x:Name="Hov" Background="{DynamicResource KeypadHover}"
+                    BorderBrush="{DynamicResource AccentBorder}" BorderThickness="1"
+                    CornerRadius="{DynamicResource RadiusLg}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Prs" Background="{DynamicResource PressWash}"
+                    CornerRadius="{DynamicResource RadiusLg}"
+                    Opacity="0" IsHitTestVisible="False"/>
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="False"/>
-          </Border>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource KeypadHover}"/>
-              <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBorder}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="1" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource KeypadPress}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0.16" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -218,13 +439,14 @@
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Cursor"          Value="Hand"/>
     <Setter Property="FontSize"        Value="15"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
           <Border x:Name="Bd" Background="{TemplateBinding Background}"
                   BorderBrush="{TemplateBinding BorderBrush}"
                   BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="18">
+                  CornerRadius="{DynamicResource RadiusXl}">
             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"
                               RecognizesAccessKey="False" TextBlock.Foreground="{TemplateBinding Foreground}"/>
           </Border>
@@ -255,25 +477,64 @@
     <Setter Property="FontWeight"             Value="Medium"/>
     <Setter Property="MinHeight"              Value="40"/>
     <Setter Property="Cursor"                 Value="Hand"/>
+    <Setter Property="FocusVisualStyle"       Value="{StaticResource AppFocusVisual}"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type Button}">
-          <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                  BorderThickness="0" CornerRadius="12"
-                  Padding="{TemplateBinding Padding}">
-            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"
+          <Grid>
+            <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                    BorderThickness="0" CornerRadius="{DynamicResource RadiusMd}"
+                    SnapsToDevicePixels="True"/>
+            <Border x:Name="Hov" Background="{DynamicResource ChromeBrush}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <Border x:Name="Prs" Background="{DynamicResource PressWash}"
+                    CornerRadius="{DynamicResource RadiusMd}"
+                    Opacity="0" IsHitTestVisible="False"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}"
+                              HorizontalAlignment="Left" VerticalAlignment="Center"
                               RecognizesAccessKey="False"
                               TextBlock.Foreground="{TemplateBinding Foreground}"
                               TextBlock.FontFamily="Inter, Segoe UI"
                               TextBlock.FontSize="{TemplateBinding FontSize}"/>
-          </Border>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ChromeBrush}"/>
               <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="1" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.12"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{DynamicResource KeypadPress}"/>
+              <Trigger.EnterActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0.16" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.EnterActions>
+              <Trigger.ExitActions>
+                <BeginStoryboard>
+                  <Storyboard>
+                    <DoubleAnimation Storyboard.TargetName="Prs" Storyboard.TargetProperty="Opacity"
+                                     To="0" Duration="0:0:0.08"/>
+                  </Storyboard>
+                </BeginStoryboard>
+              </Trigger.ExitActions>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -299,6 +560,7 @@
     <Setter Property="MinHeight"           Value="36"/>
     <Setter Property="FontFamily"          Value="Inter, Segoe UI"/>
     <Setter Property="FontSize"            Value="13"/>
+    <Setter Property="FocusVisualStyle"    Value="{StaticResource AppFocusVisual}"/>
     <Setter Property="SnapsToDevicePixels" Value="True"/>
     <Setter Property="Template">
       <Setter.Value>
@@ -306,7 +568,7 @@
           <Border x:Name="Bd" Background="{TemplateBinding Background}"
                   BorderBrush="{TemplateBinding BorderBrush}"
                   BorderThickness="{TemplateBinding BorderThickness}"
-                  CornerRadius="12" Padding="{TemplateBinding Padding}">
+                  CornerRadius="{DynamicResource RadiusMd}" Padding="{TemplateBinding Padding}">
             <ScrollViewer x:Name="PART_ContentHost" Margin="0" VerticalAlignment="Center"
                           Background="Transparent" BorderThickness="0"
                           HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
@@ -342,7 +604,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type GroupBox}">
           <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="16"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource RadiusLg}"
                   Padding="{TemplateBinding Padding}">
             <DockPanel>
               <ContentPresenter DockPanel.Dock="Top" ContentSource="Header" RecognizesAccessKey="False"
@@ -430,11 +692,13 @@
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
     <Setter Property="FontFamily" Value="Inter, Segoe UI"/>
     <Setter Property="FontSize"   Value="12"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
   </Style>
   <Style TargetType="{x:Type RadioButton}">
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
     <Setter Property="FontFamily" Value="Inter, Segoe UI"/>
     <Setter Property="FontSize"   Value="12"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
   </Style>
 
   <!-- ── ComboBox ───────────────────────────────────────────────────────────── -->
@@ -446,6 +710,7 @@
     <Setter Property="FontFamily"      Value="Inter, Segoe UI"/>
     <Setter Property="FontSize"        Value="13"/>
     <Setter Property="MinHeight"       Value="36"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource AppFocusVisual}"/>
     <Setter Property="SnapsToDevicePixels" Value="True"/>
     <Setter Property="ScrollViewer.CanContentScroll" Value="True"/>
     <Setter Property="Template">
@@ -454,7 +719,7 @@
           <Grid>
             <Border x:Name="Bg" Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="1" CornerRadius="12" SnapsToDevicePixels="True"/>
+                    BorderThickness="1" CornerRadius="{DynamicResource RadiusMd}" SnapsToDevicePixels="True"/>
             <ToggleButton Focusable="False" ClickMode="Press"
                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
                           Background="Transparent" BorderThickness="0"/>
@@ -468,7 +733,7 @@
             <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
                    AllowsTransparency="True">
               <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource CardBorder}"
-                      BorderThickness="1" CornerRadius="12"
+                      BorderThickness="1" CornerRadius="{DynamicResource RadiusMd}"
                       MaxHeight="{TemplateBinding MaxDropDownHeight}">
                 <ScrollViewer>
                   <ItemsPresenter/>
@@ -499,7 +764,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type ComboBoxItem}">
           <Border x:Name="Bd" Background="{TemplateBinding Background}"
-                  Padding="{TemplateBinding Padding}" CornerRadius="8">
+                  Padding="{TemplateBinding Padding}" CornerRadius="{DynamicResource RadiusSm}">
             <ContentPresenter TextBlock.Foreground="{TemplateBinding Foreground}"
                               TextBlock.FontFamily="Inter, Segoe UI"/>
           </Border>
@@ -576,7 +841,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="{x:Type ToolTip}">
-          <Border Background="{TemplateBinding Background}" CornerRadius="8"
+          <Border Background="{TemplateBinding Background}" CornerRadius="{DynamicResource RadiusSm}"
                   Padding="{TemplateBinding Padding}">
             <ContentPresenter TextBlock.Foreground="{TemplateBinding Foreground}"
                               TextBlock.FontFamily="Inter, Segoe UI"

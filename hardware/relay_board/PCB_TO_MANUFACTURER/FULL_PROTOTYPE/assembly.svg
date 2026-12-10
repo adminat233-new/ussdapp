@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="140mm" height="150mm" viewBox="0 0 140 150">
+<rect width="100%" height="100%" fill="#fff"/>
+<g transform="translate(10 10) scale(4)">
+<rect x="0" y="0" width="120" height="130" fill="#f4f4f4" stroke="#000" stroke-width="0.3"/>
+<rect x="18" y="18" width="62" height="60" fill="#dceaf7" stroke="#456" stroke-width="0.2"/>
+<text x="19" y="21.2" font-size="1.8" fill="#123">CM5/IO</text>
+<rect x="90" y="30" width="18" height="30" fill="#dceaf7" stroke="#456" stroke-width="0.2"/>
+<text x="91" y="33.2" font-size="1.8" fill="#123">Wi-Fi M.2E</text>
+<rect x="90" y="74" width="20" height="38" fill="#dceaf7" stroke="#456" stroke-width="0.2"/>
+<text x="91" y="77.2" font-size="1.8" fill="#123">RM520N M.2B</text>
+<rect x="20" y="89" width="60" height="31" fill="#dceaf7" stroke="#456" stroke-width="0.2"/>
+<text x="21" y="92.2" font-size="1.8" fill="#123">PoE/DC</text>
+<rect x="18" y="82" width="62" height="5" fill="#dceaf7" stroke="#456" stroke-width="0.2"/>
+<text x="19" y="85.2" font-size="1.8" fill="#123">USB hub/RNode area</text>
+<circle cx="8" cy="8" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<text x="6.5" y="5.8" font-size="1.2" fill="#000">M3</text>
+<circle cx="112" cy="8" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<text x="110.5" y="5.8" font-size="1.2" fill="#000">M3</text>
+<circle cx="8" cy="122" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<text x="6.5" y="119.8" font-size="1.2" fill="#000">M3</text>
+<circle cx="112" cy="122" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<text x="110.5" y="119.8" font-size="1.2" fill="#000">M3</text>
+<circle cx="20" cy="20" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="78" cy="20" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="20" cy="76" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="78" cy="76" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="95" cy="35" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="95" cy="58" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="95" cy="78" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="95" cy="110" r="1.35" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="25" cy="92" r="1.6" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="75" cy="92" r="1.6" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="25" cy="117" r="1.6" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<circle cx="75" cy="117" r="1.6" fill="#fff" stroke="#c00" stroke-width="0.15"/>
+<text x="60" y="126" text-anchor="middle" font-size="1.8" fill="#a00">MECHANICAL PROTOTYPE - NOT LOGIC PCB</text>
+</g></svg>

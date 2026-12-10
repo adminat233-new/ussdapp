@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="Explore USSD Manager Pro: modem and USSD tools, encrypted relay messaging, calls, opt-in device tracking, and a user-directed AI assistant.">
+  <meta name="description" content="Explore USSD Manager Pro: modem and USSD tools, sealed relay text messaging, calls, opt-in device tracking, and a user-directed AI assistant.">
   <link rel="icon" href="ussd.ico" sizes="any">
   <link rel="shortcut icon" href="ussd.ico">
   <title>USSD Manager Pro — Communication, tracking and modem tools</title>
@@ -760,7 +760,7 @@
         <div>
           <div class="eyebrow">Modem tools · communication · device care</div>
           <h1 id="hero-title">Stay connected.<br>Stay in control.</h1>
-          <p class="hero-copy">USSD Manager brings GSM modem tools, encrypted relay messaging, voice and video calls, opt-in device tracking, and an AI assistant into one cross-platform project. Choose what to use; services and permissions remain explicit.</p>
+          <p class="hero-copy">USSD Manager brings GSM modem tools, sealed relay text messaging, voice and video calls, opt-in device tracking, and an AI assistant into one cross-platform project. Choose what to use; services and permissions remain explicit.</p>
           <div class="hero-actions">
             <a class="button primary" href="#downloads">Get a test build</a>
             <a class="button" href="#capabilities">Explore capabilities</a>
@@ -856,7 +856,7 @@
         </div>
         <div class="feature-grid">
           <article class="feature-card"><span class="feature-tag">Windows · modem</span><h3>USSD and GSM workflows</h3><p>Manage supported USB modem sessions, USSD operations, SMS and network information from Windows. Carrier, modem firmware, SIM, and network availability affect results.</p></article>
-          <article class="feature-card"><span class="feature-tag">Three clients · relay</span><h3>Private messaging</h3><p>Send sealed messages through a configured relay. Recipients need a compatible app identity and reachable relay infrastructure; the apps do not include a public relay service.</p></article>
+          <article class="feature-card"><span class="feature-tag">Three clients · relay</span><h3>Sealed text messaging</h3><p>Send sealed text through a configured relay to a compatible app identity. Voice, video and group calls use their own services and are not app-level end-to-end encrypted; no public relay or calling service is bundled.</p></article>
           <article class="feature-card"><span class="feature-tag">Three clients · calling service</span><h3>Voice, video and group calls</h3><p>Call other app users through configured signalling and media services. Calls are not available merely by installing the app; relay routing and calling infrastructure must be deployed.</p></article>
           <article class="feature-card"><span class="feature-tag">Opt in · tracker service</span><h3>Device tracking</h3><p>Pair your own devices, check status, and share a single location only when you request it. Lost mode changes tracker status; it does not lock or remotely control a device.</p></article>
           <article class="feature-card"><span class="feature-tag">User-started · AI provider</span><h3>Assistant panel</h3><p>Ask questions and use local assistant commands when you choose. AI requests go to the configured provider. The assistant does not get remote shell or unrestricted device-control access.</p></article>
@@ -884,7 +884,7 @@
                 <span class="layer-icon">UI</span><span class="layer-copy"><span class="layer-title">Platform app</span><span class="layer-note">Windows desktop · Android · iOS</span></span><span class="layer-number">01</span>
               </button>
               <button class="layer" type="button" data-layer="communications" data-rise="12" aria-pressed="true">
-                <span class="layer-icon">&lt;&gt;</span><span class="layer-copy"><span class="layer-title">Communication</span><span class="layer-note">Secure relay chat · voice/video · files</span></span><span class="layer-number">02</span>
+                <span class="layer-icon">&lt;&gt;</span><span class="layer-copy"><span class="layer-title">Communication</span><span class="layer-note">Sealed text chat · transport-encrypted calls · files</span></span><span class="layer-number">02</span>
               </button>
               <button class="layer" type="button" data-layer="tracking" data-rise="24" aria-pressed="false">
                 <span class="layer-icon">GPS</span><span class="layer-copy"><span class="layer-title">Device tracking</span><span class="layer-note">Authenticated pairing · location on request</span></span><span class="layer-number">03</span>
@@ -899,7 +899,7 @@
             <div class="explorer-details" aria-live="polite">
               <div class="detail-kicker" id="detail-platform">All platforms · Layer 02</div>
               <h3 id="detail-title">Communication</h3>
-              <p id="detail-copy">Use the configured relay for sealed text messaging, calls, and file transfer. Calls need a reachable calling service; installing the app alone does not provide relay infrastructure.</p>
+              <p id="detail-copy">Use the configured relay for sealed text messaging. Calls and file transfer need their corresponding service configuration; voice and video are encrypted in transit, not app-level end-to-end encrypted.</p>
               <div class="platform-switch" aria-label="Choose platform">
                 <button type="button" data-platform="all" aria-pressed="true">All platforms</button>
                 <button type="button" data-platform="windows" aria-pressed="false">Windows</button>
@@ -999,9 +999,9 @@
         communications: {
           title: "Communication",
           copy: {
-            all: "Use the configured relay for sealed text messaging, calls, and file transfer. Calls need a reachable calling service; installing the app alone does not provide relay infrastructure.",
-            windows: "The Windows client supports relay messaging and calls. Its call route depends on the configured relay and calling service being reachable.",
-            android: "The Android client includes relay messaging and a native calls screen. Voice, video, and file transfer require the corresponding service configuration.",
+            all: "Use the configured relay for sealed text messaging. Calls and file transfer need their corresponding service configuration; voice and video are encrypted in transit, not app-level end-to-end encrypted.",
+            windows: "The Windows client supports sealed relay text and calls. Its call route depends on the configured relay and calling service; voice and video are not app-level end-to-end encrypted.",
+            android: "The Android client includes sealed relay text and a native calls screen. Voice, video, and file transfer require service configuration and are encrypted in transit, not app-level end-to-end encrypted.",
             ios: "The iOS client includes relay messaging and a native calls screen. Voice and video are encrypted in transit; they are not app-level end-to-end encrypted."
           }
         },
@@ -1105,7 +1105,7 @@
         {
           platform: "Windows + Android",
           title: "Send a sealed message",
-          description: "Maya checks the recipient and sends a private text through a relay she trusts. The service must be reachable and the recipient key should be verified out of band.",
+          description: "Maya checks the recipient and sends sealed text through a relay she trusts. The service must be reachable and the recipient key should be verified out of band.",
           note: "Real-world boundary: messages use the configured relay. Calls and media have separate service requirements and are not represented as working in this demo."
         },
         {

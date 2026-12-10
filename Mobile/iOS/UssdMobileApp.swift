@@ -985,7 +985,7 @@ private struct HomeDestinationCard: View {
 }
 
 private struct DeviceTrackingView: View {
-    @AppStorage("tracker.server") private var server = "https://laptop-tracker-1.onrender.com"
+    @AppStorage("tracker.server") private var server = "https://laptop-tracker-k9vi.onrender.com"
     @State private var pairCode = ""
     @AppStorage("tracker.deviceId") private var deviceId = ""
     @State private var status = "Not connected."

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144mm" height="154mm" viewBox="0 0 144 154">
+<rect width="100%%" height="100%%" fill="#ffffff"/>
+<g transform="translate(12 12) scale(4)">
+<rect x="7.00" y="17.00" width="22.00" height="16.00" fill="#f7e7cd" stroke="#355" stroke-width="0.08"/>
+<text x="7.40" y="18.30" font-size="0.9" fill="#123">J1</text>
+<rect x="36.00" y="15.00" width="24.00" height="20.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="36.40" y="16.30" font-size="0.9" fill="#123">U1</text>
+<rect x="66.00" y="15.00" width="24.00" height="20.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="66.40" y="16.30" font-size="0.9" fill="#123">U2</text>
+<rect x="97.00" y="20.50" width="14.00" height="9.00" fill="#f7e7cd" stroke="#355" stroke-width="0.08"/>
+<text x="97.40" y="21.80" font-size="0.9" fill="#123">J8</text>
+<rect x="7.00" y="47.00" width="22.00" height="16.00" fill="#f7e7cd" stroke="#355" stroke-width="0.08"/>
+<text x="7.40" y="48.30" font-size="0.9" fill="#123">J2</text>
+<rect x="38.00" y="45.00" width="20.00" height="20.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="38.40" y="46.30" font-size="0.9" fill="#123">U3</text>
+<rect x="61.00" y="39.00" width="34.00" height="32.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="61.40" y="40.30" font-size="0.9" fill="#123">U4</text>
+<rect x="95.00" y="46.00" width="18.00" height="18.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="95.40" y="47.30" font-size="0.9" fill="#123">U5</text>
+<rect x="8.00" y="72.00" width="20.00" height="26.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="8.40" y="73.30" font-size="0.9" fill="#123">U6</text>
+<rect x="38.00" y="75.00" width="20.00" height="20.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="38.40" y="76.30" font-size="0.9" fill="#123">U7</text>
+<rect x="68.00" y="75.00" width="20.00" height="20.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="68.40" y="76.30" font-size="0.9" fill="#123">U8</text>
+<rect x="93.00" y="70.00" width="22.00" height="30.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="93.40" y="71.30" font-size="0.9" fill="#123">U9</text>
+<rect x="9.00" y="108.00" width="18.00" height="14.00" fill="#f7e7cd" stroke="#355" stroke-width="0.08"/>
+<text x="9.40" y="109.30" font-size="0.9" fill="#123">J7</text>
+<rect x="38.00" y="105.00" width="20.00" height="20.00" fill="#dceaf7" stroke="#355" stroke-width="0.08"/>
+<text x="38.40" y="106.30" font-size="0.9" fill="#123">U10</text>
+<rect x="64.00" y="109.00" width="28.00" height="12.00" fill="#f7e7cd" stroke="#355" stroke-width="0.08"/>
+<text x="64.40" y="110.30" font-size="0.9" fill="#123">J3</text>
+<rect x="97.00" y="109.00" width="14.00" height="12.00" fill="#f7e7cd" stroke="#355" stroke-width="0.08"/>
+<text x="97.40" y="110.30" font-size="0.9" fill="#123">D1</text>
+<rect x="0" y="0" width="120" height="130" fill="none" stroke="#000" stroke-width="0.3"/>
+<circle cx="8" cy="8" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<circle cx="116" cy="8" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<circle cx="8" cy="126" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<circle cx="116" cy="126" r="1.6" fill="#fff" stroke="#000" stroke-width="0.2"/>
+<text x="60" y="126" text-anchor="middle" font-size="1.5" fill="#a00">CONCEPT - NOT FAB READY</text>
+</g></svg>

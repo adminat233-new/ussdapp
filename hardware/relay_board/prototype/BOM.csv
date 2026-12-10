@@ -1,0 +1,14 @@
+Qty,Item,Example_part,Notes
+1,Raspberry Pi CM5 8GB/64GB,CM5 kit,Compute module; verify CM5IO/carrier compatibility
+1,CM5 IO/carrier board,Official CM5IO or compatible,Must expose USB/PCIe/Ethernet as needed
+1,Global 5G modem,Quectel RM520N-GL M.2 3052,LOCKED global modem; use M.2 B-key USB adapter/breakout for prototype
+2,Nano/micro SIM,Carrier SIMs,Different carriers for failover test
+1,Wi-Fi 6 module or adapter,Intel AX210 M.2 2230 or USB Wi-Fi 6,External RP-SMA antennas
+1,LoRa RNode USB device,SX1262 RNode-compatible,Must enumerate as USB CDC at 115200
+1,PoE splitter / PD,802.3bt Type 3 to 12V/5V,60W injector upstream; confirm modem burst current
+1,Dual GbE path,Onboard GbE + USB3 GbE adapter,Prototype only; custom PCB will use PCIe GbE
+1,IP66 enclosure,Die-cast aluminium box,External RP-SMA bulkheads and cable glands
+5,RP-SMA bulkhead pigtails,50 ohm,Cell main/div/GNSS, Wi-Fi, LoRa as applicable
+1,Mast mount kit,Stainless bracket,Ground/bond enclosure
+1,Hardware kit,M2.5/M3 standoffs screws,Use nylon washers where isolation needed
+1,Wiring kit,18-24AWG silicone wire ferrules,Power wires short and fused

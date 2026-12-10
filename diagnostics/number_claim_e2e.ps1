@@ -72,14 +72,14 @@ $env:USSD_TRACE = '1'
 
 # --- the relay ---
 $relay = Start-Node $dirR @('--serve', "--port=$port", "--home=$dirR", '--relay-policy=everyone', `
-                           '--relay-carry-mail', '--serve-timeout=230') $outR
+                           '--relay-carry-mail', '--serve-timeout=600') $outR
 # Gate on it actually binding: with no relay, every check below would "pass" on an
 # empty log, which is the failure mode that makes a harness useless.
 # PowerShell binds `+` tighter than `-match`, so `A -match 'x' + $n` is
 # `(A -match 'x') + $n` - a boolean with a string glued to it, not a search for
 # "x$n". Every pattern below that interpolates a number is parenthesised for that
 # reason; without it several of these checks would have been quietly meaningless.
-$up = $false; $ready = (Get-Date).AddSeconds(25)
+$up = $false; $ready = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outR) -match 'RELAY UP') { $up = $true; break }
   if ($relay.HasExited) { break }
@@ -99,11 +99,18 @@ if (-not $up) {
 # showed him registering twice. Watch, do not linger: it exits on its own.
 $o1 = Start-Node $dirO @("--home=$dirO", "--number=$ownerNum", "--relay=127.0.0.1:$port", '--watch=14') $outO1
 $claimed = $false
-$ready = (Get-Date).AddSeconds(30)
+# Measured cold start on this machine has exceeded 150 s. The old 30 s gate
+# killed the owner before registration on one repeat, then every later check
+# cascaded from that missed setup event.
+$ready = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outO1) -match ('registered as #' + $ownerNum)) { $claimed = $true; break }
   if ($o1.HasExited) { break }
   Start-Sleep -Milliseconds 300
+}
+if (-not $claimed) {
+  'diagnostic: owner first attempt tail:'; Get-Content -LiteralPath $outO1 -Tail 20 -ErrorAction SilentlyContinue
+  'diagnostic: relay tail:'; Get-Content -LiteralPath $outR -Tail 20 -ErrorAction SilentlyContinue
 }
 "the owner registered and claimed the number: $claimed"
 $leaseFile = Join-Path $dirR 'number_leases.txt'
@@ -124,7 +131,7 @@ try { if (-not $o1.HasExited) { $o1.Kill() } } catch { }
 # assertion exists precisely to prove the owner is absent during the attack, so a
 # stale "still connected" here would quietly invalidate every check after it.
 $ownerGone = $false
-$ready = (Get-Date).AddSeconds(15)
+$ready = (Get-Date).AddSeconds(30)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outR) -match ('Unregistered ' + $ownerNum)) { $ownerGone = $true; break }
   Start-Sleep -Milliseconds 300
@@ -139,7 +146,7 @@ $send = Start-Node $dirS @("--home=$dirS", "--number=$senderNum", "--relay=127.0
 # on a busy machine it had not, and the check failed while the relay had in fact
 # queued the message. A fixed sleep turns a slow machine into a wrong report.
 $queued = $false
-$ready = (Get-Date).AddSeconds(25)
+$ready = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outR) -match ('Queued offline message for ' + $ownerNum)) { $queued = $true; break }
   Start-Sleep -Milliseconds 300
@@ -149,7 +156,7 @@ while ((Get-Date) -lt $ready) {
 # --- the theft attempt: different install, different token, same number ---
 $thief = Start-Node $dirT @("--home=$dirT", "--number=$ownerNum", "--relay=127.0.0.1:$port", '--watch=25') $outT
 $refused = $false
-$ready = (Get-Date).AddSeconds(20)
+$ready = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $ready) {
   $t = Read-Text $outT
   if (($t -match 'leased to another install') -or ($t -match 'refused')) { $refused = $true; break }
@@ -172,7 +179,7 @@ try { if (-not $thief.HasExited) { $thief.Kill() } } catch { }
 Start-Sleep -Seconds 1
 $o2 = Start-Node $dirO @("--home=$dirO", "--number=$ownerNum", "--relay=127.0.0.1:$port", '--watch=70') $outO2
 $got = $false
-$ready = (Get-Date).AddSeconds(75)
+$ready = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outO2).IndexOf($canary) -ge 0) { $got = $true; break }
   Start-Sleep -Milliseconds 400
@@ -196,9 +203,9 @@ Start-Sleep -Seconds 2
 # the number genuinely becomes claimable again afterwards - which is the accepted
 # trade: whoever runs the relay is the one person who can always hand a number over.
 $relay2 = Start-Node $dirR @('--serve', "--port=$port", "--home=$dirR", '--relay-policy=everyone', `
-                             "--release-number=$ownerNum", '--serve-timeout=90') $outR2
+                             "--release-number=$ownerNum", '--serve-timeout=240') $outR2
 $releasedLine = $false
-$ready = (Get-Date).AddSeconds(25)
+$ready = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outR2) -match 'RELAY RELEASING') { $releasedLine = $true; break }
   if ($relay2.HasExited) { break }
@@ -208,7 +215,7 @@ while ((Get-Date) -lt $ready) {
 Start-Sleep -Seconds 2
 $thief2 = Start-Node $dirT @("--home=$dirT", "--number=$ownerNum", "--relay=127.0.0.1:$port", '--watch=20') $outT2
 $afterRelease = $false
-$ready = (Get-Date).AddSeconds(30)
+$ready = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outT2) -match ('registered as #' + $ownerNum)) { $afterRelease = $true; break }
   Start-Sleep -Milliseconds 300

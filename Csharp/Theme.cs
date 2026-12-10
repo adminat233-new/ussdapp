@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Markup;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 
 namespace UssdApp
 {
@@ -73,6 +74,48 @@ namespace UssdApp
         public static readonly SolidColorBrush VideoHeaderBg = New("#0F1524");
         public static readonly SolidColorBrush VideoDockBg = New("#1E293B");
 
+        // Press wash: laid over a button while it is held, so a press
+        // darkens (light theme) or lifts (dark theme) whatever colour the
+        // button already is. Used by the control templates.
+        public static readonly SolidColorBrush PressWash = New("#0F172A");
+
+        // ── v5 design tokens: type, spacing, radius, elevation ───────────────
+        // One scale for the whole app. Code reads these directly; XAML reads
+        // them through DynamicResource (registered in Init). Values are
+        // theme-independent by design - light and dark share the same grid.
+
+        // Type scale (px)
+        public static readonly double FontDisplay = 26;
+        public static readonly double FontTitle = 20;
+        public static readonly double FontSection = 15;
+        public static readonly double FontBody = 13;
+        public static readonly double FontLabel = 12;
+        public static readonly double FontCaption = 11;
+        public static readonly double FontOverline = 10;
+
+        // Spacing scale (px, 4px base grid)
+        public static readonly double Space1 = 4;
+        public static readonly double Space2 = 8;
+        public static readonly double Space3 = 12;
+        public static readonly double Space4 = 16;
+        public static readonly double Space5 = 24;
+        public static readonly double Space6 = 32;
+
+        // Corner radii (px). RadiusPill is "as round as it gets".
+        public static readonly double RadiusSm = 8;
+        public static readonly double RadiusMd = 12;
+        public static readonly double RadiusLg = 16;
+        public static readonly double RadiusXl = 18;
+        public static readonly double RadiusPill = 999;
+
+        // Elevation: ONE shared mutable effect per level, retuned on theme
+        // switch exactly like the brushes, so every card that holds a
+        // reference repaints live. CardShadow sits under page cards;
+        // FloatShadow is for surfaces that must separate from the page
+        // (menus, dialogs, popovers).
+        public static readonly DropShadowEffect CardShadow = NewShadow();
+        public static readonly DropShadowEffect FloatShadow = NewShadow();
+
         public static string Current = "light";
         public static event Action Changed;
 
@@ -83,6 +126,43 @@ namespace UssdApp
             // NOT frozen: colors are mutated on theme switch so every
             // referencing element updates automatically.
             return new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        }
+
+        // NOT frozen either: Apply() retunes it per theme (soft slate on
+        // light, deeper black on dark) and every holder repaints.
+        private static DropShadowEffect NewShadow()
+        {
+            DropShadowEffect e = new DropShadowEffect();
+            e.Color = (Color)ColorConverter.ConvertFromString("#0F172A");
+            e.BlurRadius = 16;
+            e.Direction = 270;
+            e.Opacity = 0.10;
+            e.ShadowDepth = 3;
+            return e;
+        }
+
+        private static DropShadowEffect CopyShadow(DropShadowEffect src)
+        {
+            DropShadowEffect e = new DropShadowEffect();
+            e.Color = src.Color;
+            e.BlurRadius = src.BlurRadius;
+            e.Direction = src.Direction;
+            e.Opacity = src.Opacity;
+            e.ShadowDepth = src.ShadowDepth;
+            return e;
+        }
+
+        private static void TuneShadow(DropShadowEffect src, DropShadowEffect dst)
+        {
+            // Same rule as the brushes: the theme file is the source of
+            // truth, the shared instance is mutated in place so every
+            // holder repaints. A missing token is skipped, not fatal.
+            if (src == null || dst == null || dst.IsFrozen) return;
+            dst.Color = src.Color;
+            dst.BlurRadius = src.BlurRadius;
+            dst.Direction = src.Direction;
+            dst.Opacity = src.Opacity;
+            dst.ShadowDepth = src.ShadowDepth;
         }
 
         // token key -> shared instance
@@ -137,7 +217,46 @@ namespace UssdApp
             m["VideoBg"] = VideoBg;
             m["VideoHeaderBg"] = VideoHeaderBg;
             m["VideoDockBg"] = VideoDockBg;
+            m["PressWash"] = PressWash;
             return m;
+        }
+
+        // Non-brush tokens: numbers go in as plain doubles (shared, they
+        // never change per theme), effects as fresh copies so XAML holds
+        // its own instance - the same swap-in rule the brushes follow.
+        //
+        // Radii are registered as CornerRadius, NOT as doubles: XAML binds
+        // them with CornerRadius="{DynamicResource RadiusMd}", and WPF does
+        // not convert double -> CornerRadius (a struct). It stores the raw
+        // double in the property slot and the InvalidCastException only
+        // fires at the first Arrange - which killed the window at Show()
+        // while every log line and the relay registration still succeeded.
+        // C# keeps reading the double fields (Theme.RadiusMd) directly.
+        // Font*/Space* stay doubles: bind them only where the target
+        // property is double (FontSize), or use them from code.
+        private static void RegisterScalars(Application app)
+        {
+            if (app == null) return;
+            app.Resources["FontDisplay"] = FontDisplay;
+            app.Resources["FontTitle"] = FontTitle;
+            app.Resources["FontSection"] = FontSection;
+            app.Resources["FontBody"] = FontBody;
+            app.Resources["FontLabel"] = FontLabel;
+            app.Resources["FontCaption"] = FontCaption;
+            app.Resources["FontOverline"] = FontOverline;
+            app.Resources["Space1"] = Space1;
+            app.Resources["Space2"] = Space2;
+            app.Resources["Space3"] = Space3;
+            app.Resources["Space4"] = Space4;
+            app.Resources["Space5"] = Space5;
+            app.Resources["Space6"] = Space6;
+            app.Resources["RadiusSm"] = new CornerRadius(RadiusSm);
+            app.Resources["RadiusMd"] = new CornerRadius(RadiusMd);
+            app.Resources["RadiusLg"] = new CornerRadius(RadiusLg);
+            app.Resources["RadiusXl"] = new CornerRadius(RadiusXl);
+            app.Resources["RadiusPill"] = new CornerRadius(RadiusPill);
+            app.Resources["CardShadow"] = CopyShadow(CardShadow);
+            app.Resources["FloatShadow"] = CopyShadow(FloatShadow);
         }
 
         public static ResourceDictionary LoadEmbedded(string fileNameNoExt)
@@ -178,6 +297,7 @@ namespace UssdApp
             // never be stored there - styles get swap-in replacements instead.
             foreach (KeyValuePair<string, SolidColorBrush> kv in map)
                 app.Resources[kv.Key] = new SolidColorBrush(kv.Value.Color);
+            RegisterScalars(app);
             Diag("registered " + map.Count + " token copies; Bg frozen=" + Bg.IsFrozen);
 
             string theme = "light";
@@ -218,6 +338,17 @@ namespace UssdApp
                 {
                     Diag("Apply '" + kv.Key + "' failed: " + ex.Message);
                 }
+            }
+            // Elevation follows the theme file, exactly like the brushes:
+            // the shared instances are mutated in place (so cards that hold
+            // a reference repaint live) and the registered copies are
+            // refreshed for XAML holders.
+            TuneShadow(tokens["CardShadow"] as DropShadowEffect, CardShadow);
+            TuneShadow(tokens["FloatShadow"] as DropShadowEffect, FloatShadow);
+            if (app != null)
+            {
+                app.Resources["CardShadow"] = CopyShadow(CardShadow);
+                app.Resources["FloatShadow"] = CopyShadow(FloatShadow);
             }
             Current = (file == "Dark") ? "dark" : "light";
             if (Changed != null) Changed();

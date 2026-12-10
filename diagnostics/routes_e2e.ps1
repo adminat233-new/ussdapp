@@ -145,7 +145,10 @@ $ps = Start-Process -FilePath (Join-Path $rDir 'UssdApp.exe') -WorkingDirectory 
 
 # --- wait for the table and the consent tick to exist -----------------------
 $hwnd = [IntPtr]::Zero; $tbl = $null; $chk = $null
-$up = (Get-Date).AddSeconds(150)
+# Measured on this machine: a cold profile once needed 174 s from process start
+# to Show() returning (startup.log 582 ms -> 174299 ms). The old 150 s deadline
+# timed out after the window had appeared but before UIA could see it.
+$up = (Get-Date).AddSeconds(240)
 while ((Get-Date) -lt $up) {
   Poll-Relay
   if ($hwnd -eq [IntPtr]::Zero) { $hwnd = Find-Win $ps.Id }
@@ -163,6 +166,15 @@ while ((Get-Date) -lt $up) {
   }
   if ($tbl -and $chk) { break }
   Start-Sleep -Milliseconds 500
+}
+if ($hwnd -eq [IntPtr]::Zero) {
+  'FAIL: the window never appeared before the 240 s deadline'
+  '--- startup trace tail ---'
+  Get-Content -LiteralPath $trace -Tail 25 -ErrorAction SilentlyContinue
+  try { if (-not $ps.HasExited) { $ps.Kill(); $ps.WaitForExit(8000) | Out-Null } } catch { }
+  foreach ($c0 in @($clients)) { try { $c0.Tcp.Close() } catch { } }
+  try { $listener.Stop() } catch { }
+  exit 1
 }
 Add-Check 'the dialer shows a route table' ($null -ne $tbl) ('type=' + $(if ($tbl) { $tbl.Current.ControlType.ProgrammaticName } else { 'none' }))
 Add-Check 'the table has a consent switch beside it' ($null -ne $chk) ''

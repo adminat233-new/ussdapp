@@ -14,7 +14,7 @@ namespace UssdApp
     // supplies server + identifiers.
     public sealed class TrackerBridge
     {
-        public const string DefaultServiceUrl = "https://laptop-tracker-1.onrender.com";
+        public const string DefaultServiceUrl = "https://laptop-tracker-k9vi.onrender.com";
 
         public sealed class Reply
         {

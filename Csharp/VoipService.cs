@@ -1168,6 +1168,17 @@ namespace UssdApp
             catch (Exception ex) { EmitLog("media relay rx error: " + ex.Message); }
         }
 
+        // Feed a datagram that arrived via WiFi mesh hops. Opaque ciphertext;
+        // intermediate hops could not open it. Do NOT set RelayActive - send
+        // back via the mesh closure the caller installed.
+        public void InjectMesh(byte[] data)
+        {
+            if (data == null || data.Length < 1) return;
+            LastRxTicks = DateTime.UtcNow.Ticks;
+            try { ProcessDatagram(data, new IPEndPoint(IPAddress.Loopback, 0), false); }
+            catch (Exception ex) { EmitLog("media mesh rx error: " + ex.Message); }
+        }
+
         // Shared packet processing for UDP receives and relayed datagrams.
         private void ProcessDatagram(byte[] data, IPEndPoint rep, bool learn)
         {
@@ -1360,6 +1371,52 @@ namespace UssdApp
         // Mesh relay: each device can forward for peers it can reach, so group
         // calls do not need a single central relay. Initialised after Start().
         public TnsrlMeshRelay MeshRelay;
+        // WiFi-mode multi-hop mesh (additive; inert unless WifiMeshEnabled).
+        // Every connected device can be a hop; packets are encrypted end-to-end
+        // and only open at the destination. CallRouter and cellular untouched.
+        public WifiMeshNode WifiMesh;
+        // The UDP port this node's mesh hop listens on. Default is the shared
+        // constant; a profile or --mesh-port= can change it so two instances on
+        // one PC (or a node behind a forward) do not collide. Advertised to
+        // peers as the self-describing `mport=` field.
+        public int MeshPort = UssdApp.WifiMesh.MeshPort;
+        public bool WifiMeshEnabled { get { return WifiMesh != null && WifiMesh.Enabled; } }
+        public void EnableWifiMesh(bool on) { if (WifiMesh != null) WifiMesh.SetEnabled(on); }
+        // Shared-folder ("sneakernet") last resort. Null unless the user set a
+        // folder. Deliberately NOT in Routes: the router treats "cannot take
+        // this frame" as a failure, and a folder only carries sealed mail, so
+        // every KEYX/INVITE/ECHAT would look like a broken link. LineOut() asks
+        // it explicitly, and only after every live path has refused. See
+        // DropTransport for the security rules (ECHATK only, ever).
+        public DropTransport DropFolder;
+        public void DisableDropFolder()
+        {
+            DropTransport t = DropFolder;
+            DropFolder = null;
+            if (t != null) { try { t.Stop(); } catch { } }
+        }
+        public bool EnableDropFolder(string folder)
+        {
+            if (string.IsNullOrEmpty(folder) || folder.Trim().Length == 0) return false;
+            if (DropFolder != null) return true;
+            try
+            {
+                string dir = Home.Dir;
+                string state = string.IsNullOrEmpty(dir) ? "" : Path.Combine(dir, "sneak_seen.txt");
+                DropTransport t = new DropTransport(folder, MyNumber, state);
+                t.Frame += delegate(string from, byte[] frame)
+                {
+                    try { HandleRelayMessage(from, Encoding.UTF8.GetString(frame)); }
+                    catch (Exception ex) { Emit("Sneakernet inbound: " + ex.Message); }
+                };
+                if (!t.Start()) { Emit("Sneakernet: " + t.LastError); return false; }
+                DropFolder = t;
+                Emit("Sneakernet: watching " + folder.Trim() +
+                     " for sealed mail (works with no network at all).");
+                return true;
+            }
+            catch (Exception ex) { Emit("Sneakernet: " + ex.Message); return false; }
+        }
         // Experimental DERP frame router: forwards opaque TCP frames between
         // registered node keys. It is not yet used as a live call media path.
         // Runs on port 9005 and stays inert if the port is busy.
@@ -1385,6 +1442,10 @@ namespace UssdApp
         // call state
         public bool InCall;
         public bool VideoCall;
+        // True while the current call's signalling+media ride WiFi-mesh hops.
+        // Public so the call report can name the path instead of calling it
+        // "relayed" (RelayActive is reused as the closure switch for mesh).
+        public bool ViaWifiMesh { get { return _viaWifiMesh; } }
         public string RemoteName;
         public string RemoteIp;
         private string _callId;
@@ -1396,12 +1457,24 @@ namespace UssdApp
         // internet calling: identity + relay (call server) client
         public string MyNumber = "";
         public string NumberToken = "";
+        // Client-side TLS policy: when set, no relay connection may be made to
+        // a cleartext address. Copied into each RelayClient (and probe) before
+        // Start, which is the only place a socket is opened.
+        public bool RequireRelayTls = false;
 
         // ---- end-to-end security (see Security.cs) ----
         // The identity key is created on first run beside the exe; the relay
         // only ever sees it inside a signed handshake, never as a secret.
         public Identity SecIdentity;
         public PeerIdentityBook SecPeers;
+        // Separate pin book for WiFi-mesh hops. Deliberately NOT SecPeers: the
+        // send path reads SecPeers via PeerPubKey() to decide it can seal offline
+        // mail, so pinning a mesh-observed key there would short-circuit the live
+        // handshake and send every mesh message as offline mail (no forward
+        // secrecy). This book is consulted only when deciding whether a route may
+        // be a hop. A pin already in SecPeers (a real contact) still wins, so the
+        // two paths agree on a key the user has seen.
+        public PeerIdentityBook MeshHopPins;
         public bool RequireE2e = true;          // refuse to send chat in clear
         private readonly Dictionary<string, ChatKey> _e2eKeys = new Dictionary<string, ChatKey>();
         // Ratchet counter: tracks total messages (sent + received) per peer.
@@ -1414,6 +1487,10 @@ namespace UssdApp
         private readonly Dictionary<string, DateTime> _e2eLastTry = new Dictionary<string, DateTime>();
         private readonly Dictionary<string, string> _secBlocked = new Dictionary<string, string>();
         private readonly object _secLock = new object();
+        // Numbers whose WiFi-mesh hop we have already warned about once. A refused
+        // hop is re-checked on every route snapshot; without this the security line
+        // would repeat dozens of times a minute.
+        private readonly HashSet<string> _meshPinWarned = new HashSet<string>();
         // ── Offline sealing (see OfflineSeal in Security.cs) ───────────────
         // A session key needs the peer awake. Their PUBLISHED identity key does not,
         // so a message to somebody who is off-line can still be sealed - which is what
@@ -1430,6 +1507,12 @@ namespace UssdApp
         // exists today; the seam is what lets mesh/radio arrive unchanged.
         public readonly TransportRouter Routes = new TransportRouter();
         private bool _routesWired;
+        // What the relay client was last told to connect to. Kept here rather
+        // than read back from RelayClient.Address, because Start() strips the
+        // tls:// prefix after binding it - comparing the displayed address to
+        // the socket address would restart the client on every settings tick.
+        private string _relayAddress = "";
+        private string _relayBind = "";
         // number, state (locked|handshaking|changed|failed), detail
         public event Action<string, string, string> ChatSecurity;
         // Raised whenever the route table could have changed - a link appeared or
@@ -1439,6 +1522,8 @@ namespace UssdApp
         private void RaiseRoutes() { Action h = RoutesChanged; if (h != null) h(); }
         public RelayClient Relay;
         private bool _viaRelay;              // current call signals over the relay
+        private bool _viaWifiMesh;           // current call signals/media over WiFi mesh hops
+        private Action<byte[]> _relaySendSaved;   // restore relay media after a mesh call
         private string _peerNumber;          // peer's virtual number for current call
         // Which UDP port the peer said it is actually holding. Guessing MEDIA_PORT
         // is right until that port is busy on the far machine, and then both sides
@@ -1488,6 +1573,7 @@ namespace UssdApp
         {
             if (_run) return;
             _run = true;
+            EnsureSecurity();
 
             // Open media + wire frame events FIRST, and independently of the
             // signaling bind. Otherwise a busy TCP port (45671) would silently
@@ -1505,6 +1591,27 @@ namespace UssdApp
             // Mesh relay initialised here so gossip and forwarding are ready
             // before the discovery loop starts sending announcements.
             MeshRelay = new TnsrlMeshRelay(TnsrlRoutes, Emit);
+
+            // WiFi-mode multi-hop mesh. Bound on its own UDP port; inert until
+            // EnableWifiMesh(true). Routes come from the live TNSRL table,
+            // filtered to peers that advertised a usable identity key.
+            WifiMesh = new WifiMeshNode(SecIdentity, WifiMeshRoutes, Emit);
+            WifiMesh.Frame += delegate(string from, string payload)
+            {
+                // A sealed line reached US (and only us). Feed the same pipeline
+                // a relayed line would use. `payload` is the inner wire line.
+                try { HandleMeshLine(from, payload); }
+                catch (Exception ex) { Emit("mesh rx error: " + ex.Message); }
+            };
+            WifiMesh.MediaFrame += delegate(byte[] pkt)
+            {
+                try { Media.InjectMesh(pkt); }
+                catch (Exception ex) { Emit("mesh media rx error: " + ex.Message); }
+            };
+            WifiMesh.Start(MeshPort);
+            // WiFi-mesh as a first-class transport in the router, so it takes
+            // part in automatic failover. Inert until EnableWifiMesh(true).
+            Routes.Add(new WifiMeshTransport(WifiMesh));
 
             // Experimental DERP frame router: start on port 9005, stay inert
             // when the port is taken. Call media still uses the existing UDP /
@@ -1596,9 +1703,19 @@ namespace UssdApp
             RaiseRoutes();
         }
 
-        public void EnableRelay(string address)
+        public void EnableRelay(string address) { EnableRelay(address, ""); }
+
+        // localBindIp is the MiFi/Wi-Fi fallback interface address. Empty keeps
+        // the original OS-selected route. The address is forced onto that
+        // interface by RelayClient before it connects, never by a route claim
+        // made after the fact.
+        public void EnableRelay(string address, string localBindIp)
         {
             if (string.IsNullOrEmpty(address)) { DisableRelay(); return; }
+            string bind = localBindIp ?? "";
+            if (Relay != null && Relay.Running &&
+                string.Equals(_relayAddress, address, StringComparison.Ordinal) &&
+                string.Equals(_relayBind, bind, StringComparison.Ordinal)) return;
             EnsureSecurity();
             if (!_routesWired)
             {
@@ -1613,9 +1730,12 @@ namespace UssdApp
                 Routes.RouteNotice += delegate(string n, string d) { Emit("Route: " + n + " " + d); RaiseRoutes(); };
                 RaiseRoutes();
             }
-            if (Relay != null && Relay.Address == address && Relay.Running) return;
             DisableRelay();
+            _relayAddress = address;
+            _relayBind = bind;
             Relay = new RelayClient();
+            Relay.RequireTls = RequireRelayTls;
+            Relay.LocalBindAddress = bind;
             Relay.Log += delegate(string s) { Emit(s); };
             // Which server is this address, really? Pinned per address in its own file,
             // so that deleting a relay pin is never mistaken for deleting every peer's.
@@ -1689,7 +1809,8 @@ namespace UssdApp
             // we are guaranteed to be reachable is now.
             PublishOwnKey();
             Relay.PeerKeyArrived += OnPeerKeyArrived;
-            Emit("Relay: connecting to " + address + " as #" + MyNumber);
+            Emit("Relay: connecting to " + address + " as #" + MyNumber +
+                 (bind.Length > 0 ? " via MiFi/Wi-Fi interface " + bind : ""));
             Relay.Start(address, MyNumber, NumberToken);
         }
 
@@ -1737,7 +1858,7 @@ namespace UssdApp
                 IPAddress pubIp = Media.PublicEp != null ? Media.PublicEp.Address : null;
                 int pubPort = Media.PublicEp != null ? Media.PublicEp.Port : 0;
                 string ann = Tnsrl.BuildLocalAnnouncement(
-                    MyNumber, LocalName, pubIp, pubPort, SecIdentity);
+                    MyNumber, LocalName, pubIp, pubPort, SecIdentity, MeshPort);
                 if (!string.IsNullOrEmpty(ann))
                     r.SendRaw("TNSRPUSH|" + ann);
             }
@@ -1798,7 +1919,15 @@ namespace UssdApp
             foreach (RelaySeedEntry e in entries)
             {
                 if (string.Equals(e.Address, Relay == null ? null : Relay.Address, StringComparison.Ordinal)) continue;
+                if (RequireRelayTls && !RelayClient.TlsAllowed(e.Address, true))
+                {
+                    Emit("Bootstrap: skipped " + e.Address + " because TLS is required" +
+                         " (--require-relay-tls / require_relay_tls); a seed entry must use" +
+                         " tls://host:port or ssl://host:port.");
+                    continue;
+                }
                 RelayClient probe = new RelayClient();
+                probe.RequireTls = RequireRelayTls;
                 probe.Log += delegate(string s) { Emit(s); };
                 probe.ProbeOnly = true;     // look; do not introduce ourselves
                 try { probe.RelayPins = new PeerIdentityBook(Path.Combine(Home.Dir, "relay_pins.txt")); } catch { }
@@ -1855,6 +1984,8 @@ namespace UssdApp
                 Relay = null;
             }
             Media.RelaySend = null;
+            _relayAddress = "";
+            _relayBind = "";
         }
 
         public List<RelayClient.PeerInfo> RelayDirectory()
@@ -1959,6 +2090,78 @@ namespace UssdApp
             RelayClient.PeerInfo pi = Relay == null ? null : Relay.Lookup(number);
             if (pi == null) return null;
             return new VoipPeer { Name = pi.Machine, Ip = pi.Ip, Number = pi.Number, LastSeen = DateTime.Now };
+        }
+
+        // A payload reached us (and only us) via WiFi mesh hops. Separate call
+        // signalling from sealed chat/control; route both to existing logic.
+        private void HandleMeshLine(string from, string line)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            string verb = line;
+            int bar = line.IndexOf('|');
+            if (bar > 0) verb = line.Substring(0, bar);
+
+            if (verb == "INVITE") { HandleMeshInvite(from, line); return; }
+
+            bool isCallSig = verb == "ACCEPT" || verb == "CONFIRM" || verb == "BUSY" ||
+                             verb == "REJECT" || verb == "BYE" || verb == "DTMF" ||
+                             verb == "CHAT" || verb == "VIDSWITCH" || verb == "MPORT" ||
+                             verb == "RING" || verb == "CHATACK";
+            if (isCallSig)
+            {
+                if (_viaWifiMesh && InCall && from == _peerNumber) HandleSigLine(line);
+                else if (_viaWifiMesh && from == _peerNumber) HandleSigLine(line);
+                return;
+            }
+
+            // sealed chat/control lines (ECHAT, KEYX, KEYXOK, ECHATK, FREQ, FRES, ...)
+            HandleRelayMessage(from, line);
+        }
+
+        // INVITE delivered over WiFi mesh hops. Caller authentication is the
+        // existing signed call proof; the mesh only carried it, and no hop
+        // could open the onion layer addressed to us.
+        private void HandleMeshInvite(string from, string line)
+        {
+            string[] p = line.Split(new char[] { '|' }, 5);
+            if (p.Length < 5) return;
+            if (InCall)
+            {
+                // answer BUSY back through mesh
+                try { SendSig("BUSY|" + p[1]); } catch { }
+                return;
+            }
+            _viaRelay = false;
+            _viaWifiMesh = true;
+            _peerNumber = from;
+            _peerMediaPort = 0;
+            string machine = p[3];
+            WifiMeshHop hop = WifiMesh == null ? null : WifiMesh.FindByNumber(from);
+            RemoteIp = hop == null ? "" : hop.Ip;
+            RemoteName = "#" + from + " (" + machine + ")";
+            _callId = p[1];
+            VideoCall = p[2] == "1";
+            _crypto = new VoipCrypto();
+            _callVerified = "pending";
+            _mediaToken = NewMediaToken();
+            _peerMediaToken = CallServer.MediaTokenFromCallPayload(p[4]);
+            string[] inv = p[4].Split('|');
+            BigInteger pub;
+            if (!BigInteger.TryParse(inv[0], out pub)) { try { SendSig("REJECT|" + _callId); } catch { } EndCallInternal(false); return; }
+            bool proofOk = VerifyCallProof(from, _callId, inv[0],
+                inv.Length >= 2 ? inv[1] : "", inv.Length >= 3 ? inv[2] : "");
+            if (!proofOk)
+            {
+                try { SendSig("REJECT|" + _callId); } catch { }
+                EndCallInternal(false);
+                Emit("Security: rejected mesh INVITE from #" + from + " because the identity proof was absent or invalid.");
+                return;
+            }
+            _pendingPeerPub = pub;
+            _callTcp = null; _callReader = null; _callWriter = null;
+            Emit("Incoming VoIP " + (VideoCall ? "video" : "voice") + " call from #" + from + " (" + machine + ") via WiFi mesh");
+            Action<string, bool> h = IncomingCall;
+            if (h != null) h(RemoteName, VideoCall);
         }
 
         // A signaling line arrived for the current relay call.
@@ -2215,6 +2418,13 @@ namespace UssdApp
         {
             try
             {
+                if (_viaWifiMesh)
+                {
+                    if (WifiMesh != null && _peerNumber != null)
+                        if (!WifiMesh.Send(_peerNumber, line))
+                            Emit("Mesh: send failed: " + line);
+                    return;
+                }
                 if (_viaRelay)
                 {
                     RelayClient r = Relay;
@@ -2250,6 +2460,74 @@ namespace UssdApp
                 return upSeconds >= 3.0 ? "no direct media after 3 s" : null;
             double silent = (DateTime.UtcNow - new DateTime(lastRxTicks, DateTimeKind.Utc)).TotalSeconds;
             return silent >= 5.0 ? "direct media went quiet for " + (int)silent + " s" : null;
+        }
+
+        // Fresh snapshot of mesh-capable peers from the TNSRL table. Only
+        // peers that advertised a usable identity key + address qualify.
+        private IList<WifiMeshHop> WifiMeshRoutes()
+        {
+            List<WifiMeshHop> hops = new List<WifiMeshHop>();
+            try
+            {
+                List<TnsrlRoute> routes = TnsrlRoutes.Snapshot();
+                for (int i = 0; i < routes.Count; i++)
+                {
+                    TnsrlRoute r = routes[i];
+                    // Hop-key pinning. A TNSRL announcement is signed but that
+                    // signature is not verified here (no directory authority), so
+                    // the `pub=` field alone is TOFU. First sight records the key
+                    // in the hop book; a route that later advertises a DIFFERENT
+                    // key for a number we already know is refused outright rather
+                    // than sealed to. That is the substitution this closes. A key
+                    // the user has already seen in chat (SecPeers) wins, so the two
+                    // paths agree, and an accepted rotation re-admits the hop.
+                    bool refused = false;
+                    bool warn = false;
+                    if (r != null && !string.IsNullOrEmpty(r.Number) && !string.IsNullOrEmpty(r.PublicKeyB64))
+                    {
+                        // A key already in SecPeers (a real contact the user has
+                        // seen) wins; otherwise the hop book's own pin applies.
+                        string pinned = null;
+                        lock (_secLock)
+                        {
+                            if (SecPeers != null) pinned = SecPeers.Lookup(r.Number);
+                            if (pinned == null && MeshHopPins != null) pinned = MeshHopPins.Lookup(r.Number);
+                        }
+                        if (!UssdApp.WifiMesh.HopKeyAllowed(pinned, r.PublicKeyB64))
+                        {
+                            refused = true;
+                            lock (_secLock) warn = _meshPinWarned.Add(r.Number);
+                        }
+                        else if (pinned == null && MeshHopPins != null)
+                        {
+                            // First sight: pin in the HOP book only. Pinning into
+                            // SecPeers would make PeerPubKey() believe we already
+                            // hold their published key, short-circuiting the live
+                            // handshake into offline mail. The hop book is read by
+                            // this route check and nowhere on the send path.
+                            PeerIdentityBook.Trust trust;
+                            lock (_secLock) trust = MeshHopPins.Check(r.Number, r.PublicKeyB64);
+                            if (trust == PeerIdentityBook.Trust.Changed)
+                            {
+                                refused = true;
+                                lock (_secLock) warn = _meshPinWarned.Add(r.Number);
+                            }
+                        }
+                    }
+                    if (refused)
+                    {
+                        if (warn)
+                            Emit("SECURITY: refusing WiFi-mesh hop #" + r.Number +
+                                 " - it advertised a different identity key than the one pinned. " +
+                                 "Not sealing to it; the route falls back to direct/relay.");
+                        continue;
+                    }
+                    WifiMeshHop h = UssdApp.WifiMesh.FromRoute(r);
+                    if (h != null) hops.Add(h);
+                }
+            }
+            catch { }
+            return hops;
         }
 
         // ── The third failure: ours lands nowhere while theirs lands fine ──────
@@ -2428,7 +2706,7 @@ namespace UssdApp
                         IPAddress publicIp = Media.PublicEp != null ? Media.PublicEp.Address : null;
                         int publicPort     = Media.PublicEp != null ? Media.PublicEp.Port    : 0;
                         string tnsrl = Tnsrl.BuildLocalAnnouncement(
-                            MyNumber, LocalName, publicIp, publicPort, SecIdentity);
+                            MyNumber, LocalName, publicIp, publicPort, SecIdentity, MeshPort);
                         if (!string.IsNullOrEmpty(tnsrl))
                         {
                             byte[] route = Encoding.UTF8.GetBytes(tnsrl);
@@ -2676,11 +2954,74 @@ namespace UssdApp
             return TryDirectCall(ip, null, null, video);
         }
 
+        // WiFi-mesh call: signal + media over connected-device hops. Caller
+        // identity proof is unchanged; no hop can open inner layers.
+        public bool StartMeshCall(string number, bool video)
+        {
+            if (InCall) { Emit("Already in a call."); return false; }
+            if (!WifiMeshEnabled || !WifiMesh.HasRoute(number))
+            { Emit("No WiFi-mesh route to #" + number + "."); return false; }
+            try
+            {
+                InCall = true;
+                VideoCall = video;
+                _viaRelay = false;
+                _viaWifiMesh = true;
+                _peerNumber = number;
+                _peerMediaPort = 0;
+                _peerMediaToken = "";
+                RemoteIp = "";
+                WifiMeshHop hop = WifiMesh.FindByNumber(number);
+                RemoteName = "#" + number + " (" + (hop == null ? "via WiFi mesh" : hop.Ip + ", WiFi mesh") + ")";
+                _callId = Guid.NewGuid().ToString("N").Substring(0, 8);
+                _crypto = new VoipCrypto();
+                _mediaToken = NewMediaToken();
+                _callVerified = "pending";
+                SetState("Calling #" + number + " (WiFi mesh) ...");
+                string line = "INVITE|" + _callId + "|" + (video ? "1" : "0") + "|" + LocalName + "|" +
+                              _crypto.Pub.ToString() + CallAuthFields(_crypto.Pub.ToString()) +
+                              "|mtoken=" + _mediaToken;
+                if (!WifiMesh.Send(number, line))
+                {
+                    EndCallInternal(false);
+                    Emit("Mesh: no route to #" + number + ".");
+                    return false;
+                }
+                SetupMeshMediaForCall(number);
+                StartCallWatchdog();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Emit("Call failed: " + ex.Message);
+                InCall = false;
+                _viaWifiMesh = false;
+                SetState("Idle");
+                return false;
+            }
+        }
+
+        // Media over mesh hops. Incoming ciphertext was already end-to-end
+        // encrypted; no hop can read it. Outgoing goes through the mesh.
+        private void SetupMeshMediaForCall(string number)
+        {
+            try { Media.ResetForCall(); } catch { }
+            Media.SetKey(null);
+            Media.RelayActive = true;
+            // media back via mesh, not relay-server
+            _relaySendSaved = Media.RelaySend;
+            Media.RelaySend = delegate(byte[] pkt) { try { WifiMesh.SendMedia(number, pkt); } catch { } };
+            AnnounceMediaPort();
+        }
+
         // Place a call to a registered virtual number: try the direct path
         // first (identity-verified), fall back to relay signaling.
         public bool StartCallByNumber(string number, bool video)
         {
             if (InCall) { Emit("Already in a call."); return false; }
+            // WiFi-mesh alternate: no relay required, signal+media over hops.
+            if (WifiMeshEnabled && WifiMesh.HasRoute(number))
+                return StartMeshCall(number, video);
             if (Relay == null) { Emit("No relay server configured."); return false; }
             RelayClient.PeerInfo info = Relay.Lookup(number);
             if (info == null)
@@ -2877,6 +3218,10 @@ namespace UssdApp
             {
                 try
                 {
+                    // A mesh call is not "relayed": RelayActive is reused only as
+                    // the "send through the installed closure" switch. Name the
+                    // path honestly, or a mesh call reads as a relay call.
+                    if (_viaWifiMesh) return "mesh";
                     return RouteKind(Media.RelayActive, Media.LastRxAuthRemote, Media.LastRxTicks != 0,
                                      _peerHostEp, _peerReflexiveEp, _peerMappedEp);
                 }
@@ -3256,6 +3601,7 @@ namespace UssdApp
             if (kind == "reflexive") return "direct, over its public address";
             if (kind == "mapped") return "direct, through the port it opened";
             if (kind == "relay") return "carried by the relay";
+            if (kind == "mesh") return "over WiFi mesh hops";
             if (kind == "unannounced") return "direct, from an address it never announced";
             return "no media yet";
         }
@@ -3426,6 +3772,19 @@ namespace UssdApp
         public void AcceptIncomingCall()
         {
             if (_crypto == null) return;
+            if (_viaWifiMesh)
+            {
+                // WiFi-mesh call: answers travel back through the same hops.
+                InCall = true;
+                SendSig("ACCEPT|" + _callId + "|" + _crypto.Pub.ToString() +
+                        CallAuthFields(_crypto.Pub.ToString()) +
+                        (string.IsNullOrEmpty(_mediaToken) ? "" : "|mtoken=" + _mediaToken));
+                SetupMeshMediaForCall(_peerNumber);
+                DeriveKey();
+                StartCallWatchdog();
+                SetState(VideoCall ? "Incoming video call accepted" : "Incoming call accepted");
+                return;
+            }
             if (_viaRelay)
             {
                 // relay call: responses come back through Relay.MessageArrived
@@ -3559,6 +3918,7 @@ namespace UssdApp
                 }
                 SecIdentity = new Identity(Path.Combine(dir, "identity.key"));
                 SecPeers = new PeerIdentityBook(Path.Combine(dir, "peers_identity.txt"));
+                MeshHopPins = new PeerIdentityBook(Path.Combine(dir, "mesh_hops.txt"));
                 Emit("Security: identity key " + SecIdentity.Fingerprint +
                      " (" + SecPeers.Count + " peer key(s) on file).");
             }
@@ -3602,6 +3962,10 @@ namespace UssdApp
             }
             if (!string.IsNullOrEmpty(newPub) && SecPeers != null)
                 SecPeers.AcceptChanged(number, newPub);
+            // The hop book pins the same number separately; accept there too so a
+            // reviewed key change also un-refuses the mesh route, not just chat.
+            if (!string.IsNullOrEmpty(newPub) && MeshHopPins != null)
+                MeshHopPins.AcceptChanged(number, newPub);
             E2eStart(number);
             Emit("Security: peer key for #" + number + " accepted by you. Re-establishing.");
         }
@@ -3611,7 +3975,7 @@ namespace UssdApp
         private bool SendRelaySecure(string number, string line)
         {
             RelayClient r = Relay;
-            if (r == null) return false;
+            if (r == null && !WifiMeshEnabled) return false;   // mesh needs no relay
             ChatKey k = null;
             lock (_secLock) _e2eKeys.TryGetValue(number, out k);
             if (k != null)
@@ -3850,12 +4214,13 @@ namespace UssdApp
                 mine = new ChatHandshake();
                 _e2ePending[number] = mine;
             }
-            RelayClient r = Relay;
-            if (r == null) return;
             try
             {
-                r.SendMessage(number, MyNumber, mine.Build(SecIdentity, false));
-                Emit("Security: key exchange started with #" + number + ".");
+                // Through LineOut so WiFi-mesh (or any ready transport) can
+                // carry KEYX; relay remains fallback. A peer with no route
+                // simply doesn't answer; handshake stays pending.
+                if (LineOut(number, mine.Build(SecIdentity, false)))
+                    Emit("Security: key exchange started with #" + number + ".");
             }
             catch (Exception ex)
             {
@@ -3944,8 +4309,12 @@ namespace UssdApp
             }
             if (verb == "KEYX")
             {
-                RelayClient rr = Relay;
-                if (rr != null) rr.SendMessage(from, MyNumber, mine.Build(SecIdentity, true));
+                // Answer over whatever carried the request. The relay socket
+                // alone made a mesh-only peer's handshake hang: it heard KEYX,
+                // established a key, and then answered into a socket that does
+                // not exist. LineOut tries mesh first and still falls back.
+                try { LineOut(from, mine.Build(SecIdentity, true)); }
+                catch { }
             }
             bool first;
             lock (_secLock)
@@ -3984,12 +4353,17 @@ namespace UssdApp
                 }
                 _e2eKeys.TryGetValue(number, out k);
             }
-            RelayClient r = Relay;
-            if (r == null || k == null || q == null || q.Count == 0) return;
+            if (k == null || q == null || q.Count == 0) return;
             try
             {
-                foreach (string ln in q) r.SendMessage(number, MyNumber, "ECHAT|" + k.Encrypt(ln));
-                Emit("Security: sent " + q.Count + " held line(s) to #" + number + " once the key landed.");
+                // Through the same funnel as everything else: mesh first, relay
+                // fallback. Sending only on the relay socket dropped the first
+                // message for a peer whose handshake arrived over WiFi mesh.
+                int sent = 0;
+                foreach (string ln in q)
+                    if (LineOut(number, "ECHAT|" + k.Encrypt(ln))) sent++;
+                if (sent > 0)
+                    Emit("Security: sent " + sent + " held line(s) to #" + number + " once the key landed.");
             }
             catch (Exception ex) { Emit("Security: could not release held lines to #" + number + ": " + ex.Message); }
         }
@@ -4002,18 +4376,36 @@ namespace UssdApp
             try
             {
                 byte[] frame = Encoding.UTF8.GetBytes(wire);
-                string why;
-                ITransport t = Routes.Pick(frame.Length, PayloadClass.Text, out why);
-                if (t != null && t.Send(number, frame))
+                // WiFi-mesh alternate (additive): send the sealed line over
+                // encrypted hops when a mesh route exists. Relay still fallback.
+                if (WifiMeshEnabled && frame.Length <= UssdApp.WifiMesh.MaxFrameBytes &&
+                    WifiMesh.Send(number, wire))
                 {
-                    if (t.Name != "relay") Emit("Route: #" + number + " via " + t.Name + " (" + frame.Length + "B).");
+                    Emit("Route: #" + number + " via WiFi mesh (" + frame.Length + "B).");
+                    return true;
+                }
+                string via;
+                if (Routes.TrySend(number, frame, PayloadClass.Text, out via))
+                {
+                    if (via != "relay") Emit("Route: #" + number + " via " + via + " (" + frame.Length + "B).");
                     return true;
                 }
             }
             catch (Exception ex) { Emit("Route: selection failed (" + ex.Message + "), using the relay socket."); }
             RelayClient r = Relay;
-            if (r == null) return false;
-            return r.SendMessage(number, MyNumber, wire);
+            if (r != null && r.SendMessage(number, MyNumber, wire)) return true;
+            // Last resort: a shared folder (sneakernet), only when every live
+            // path refused and only for already-sealed mail. A folder cannot
+            // authenticate signalling, so anything that is not an ECHATK
+            // envelope is refused here and the call reports "not delivered".
+            if (DropFolder != null && wire != null &&
+                wire.StartsWith(OfflineSeal.Verb + "|", StringComparison.Ordinal) &&
+                DropFolder.Send(number, Encoding.UTF8.GetBytes(wire)))
+            {
+                Emit("Route: #" + number + " via shared folder (sealed, " + wire.Length + "B).");
+                return true;
+            }
+            return false;
         }
 
         // Returns false when the relay is not connected (caller can fall back
@@ -4574,6 +4966,14 @@ namespace UssdApp
             catch { }
             _callTcp = null; _callReader = null; _callWriter = null;
             _viaRelay = false;
+            if (_viaWifiMesh)
+            {
+                _viaWifiMesh = false;
+                if (_relaySendSaved != null) Media.RelaySend = _relaySendSaved;
+                else Media.RelaySend = null;
+                _relaySendSaved = null;
+                Media.RelayActive = false;
+            }
             _peerNumber = null;
             _mediaToken = "";
             _peerMediaToken = "";
@@ -4617,6 +5017,8 @@ namespace UssdApp
             try { Media.Close(); }
             catch { }
             try { if (_callTcp != null) _callTcp.Close(); }
+            catch { }
+            try { if (DropFolder != null) DropFolder.Stop(); }
             catch { }
         }
     }

@@ -16,7 +16,6 @@ from serial_ussd import send_ussd_at, extract_ussd_text, auto_detect_modem_port
 from detect_ports import detect_ports
 
 CONFIG_FILE = os.path.join(os.path.dirname(__file__), "config.json")
-HISTORY_FILE = os.path.join(os.path.dirname(__file__), "history.json")
 
 BG = "#1e1e2e"
 BG2 = "#2a2a3c"

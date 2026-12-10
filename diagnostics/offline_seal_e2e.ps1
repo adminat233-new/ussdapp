@@ -85,7 +85,7 @@ $env:USSD_TRACE = '1'
 # --- the relay, willing to carry ---
 $relay = Start-Process -FilePath (Join-Path $dirR 'UssdApp.exe') `
   -ArgumentList @('--serve', "--port=$port", "--home=$dirR", '--relay-policy=everyone', `
-                  '--relay-carry-mail', '--serve-timeout=190') `
+                  '--relay-carry-mail', '--serve-timeout=360') `
   -WorkingDirectory $dirR -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $outR -RedirectStandardError (Join-Path $dirR 'relay_err.txt')
 # Gate everything on the relay actually listening. If it could not bind, every
@@ -114,10 +114,20 @@ $bob1 = Start-Process -FilePath (Join-Path $dirB 'UssdApp.exe') `
   -WorkingDirectory $dirB -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $outB1 -RedirectStandardError (Join-Path $dirB 'bob1_err.txt')
 $published = $false
-$ready = (Get-Date).AddSeconds(30)
+# A cold profile has taken >150 s to reach Show() on this machine. The old
+# 30 s window killed Bob before he had registered at all on some runs; 120 s is
+# a setup deadline, not a security claim, and the relay now lives long enough
+# to cover the whole sequence.
+$ready = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outR) -match 'Peer key stored for #' + $numB) { $published = $true; break }
   Start-Sleep -Milliseconds 300
+}
+if (-not $published) {
+  'diagnostic: bob first attempt did not publish; trace tail:'
+  Get-Content -LiteralPath (Join-Path $dirB 'hang_trace.txt') -Tail 20 -ErrorAction SilentlyContinue
+  'diagnostic: relay tail:'
+  Get-Content -LiteralPath $outR -Tail 20 -ErrorAction SilentlyContinue
 }
 "bob published an identity key while he was connected: $published"
 try { if (-not $bob1.HasExited) { $bob1.Kill() } } catch { }
@@ -136,7 +146,7 @@ $alice = Start-Process -FilePath (Join-Path $dirA 'UssdApp.exe') `
 
 # Wait for the relay to hold something for him.
 $queued = $false
-$ready = (Get-Date).AddSeconds(45)
+$ready = (Get-Date).AddSeconds(90)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outR) -match 'Queued offline message for ' + $numB) { $queued = $true; break }
   Start-Sleep -Milliseconds 400
@@ -158,7 +168,7 @@ $bob2 = Start-Process -FilePath (Join-Path $dirB 'UssdApp.exe') `
   -WorkingDirectory $dirB -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $outB2 -RedirectStandardError (Join-Path $dirB 'bob2_err.txt')
 $read = $false
-$ready = (Get-Date).AddSeconds(75)
+$ready = (Get-Date).AddSeconds(120)
 while ((Get-Date) -lt $ready) {
   if ((Read-Text $outB2).IndexOf($canary) -ge 0) { $read = $true; break }
   Start-Sleep -Milliseconds 400

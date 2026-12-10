@@ -77,4 +77,13 @@
   <SolidColorBrush x:Key="VideoHeaderBg"  Color="#0F1524"/>
   <SolidColorBrush x:Key="VideoDockBg"    Color="#1E293B"/>
 
+  <!-- Press wash: laid over a pressed control, so holding a button
+       darkens whatever colour it already is. -->
+  <SolidColorBrush x:Key="PressWash" Color="#0F172A"/>
+
+  <!-- Elevation. Theme.Apply copies these onto the shared instances on
+       every switch, so cards repaint live; these are the LIGHT values. -->
+  <DropShadowEffect x:Key="CardShadow"  Color="#0F172A" BlurRadius="16" Direction="270" Opacity="0.10" ShadowDepth="3"/>
+  <DropShadowEffect x:Key="FloatShadow" Color="#0F172A" BlurRadius="28" Direction="270" Opacity="0.14" ShadowDepth="8"/>
+
 </ResourceDictionary>

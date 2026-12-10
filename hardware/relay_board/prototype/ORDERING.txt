@@ -1,0 +1,12 @@
+ORDERING NOTE - mechanical carrier plate only
+
+Board: 120 x 130 mm, 1.6 mm FR4, 2 layers.
+Profile: use prototype_plate-Edge_Cuts.gbr as Edge.Cuts / outline.
+Silkscreen: prototype_plate-F_Silkscreen.gbr (white preferred).
+Drill: prototype_plate-NPTH.drl, 16 holes total, all NON-PLATED.
+  T01: 8 x 2.7 mm (CM5 + M.2 module mounting)
+  T02: 8 x 3.2 mm (4 M3 enclosure corners + 4 power-module M3)
+Copper: no tracking and no pads. Do not add a ground pour.
+Impedance: none. This plate carries COTS modules, not RF traces.
+
+Do NOT substitute the concept relay_board.kicad_pcb for this plate.
