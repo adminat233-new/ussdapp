@@ -456,9 +456,22 @@ class CallActivity : Activity(), RelayHub.Listener {
         val action = pendingAction
         pendingAction = null
         if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-            action?.invoke()
+            try {
+                action?.invoke()
+            } catch (error: Exception) {
+                val why = error.message ?: "The call could not continue."
+                if (::relayStatus.isInitialized) relayStatus.text = why else setStatus(why)
+                if (relayMode) RelayHub.engine?.reject()
+            }
         } else {
-            setStatus("Microphone/camera permission was denied. No call media was started.")
+            val why = "Microphone permission was denied, so no call media was started."
+            if (::relayStatus.isInitialized) relayStatus.text = why else setStatus(why)
+            if (relayMode) {
+                // Do not leave the other side ringing at a phone that cannot
+                // answer: the call is refused, then the screen closes.
+                RelayHub.engine?.reject()
+                finish()
+            }
         }
     }
 
