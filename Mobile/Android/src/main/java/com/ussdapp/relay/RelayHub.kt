@@ -16,6 +16,8 @@ object RelayHub {
         fun onIncoming(from: String, video: Boolean, verified: Boolean) {}
         fun onCallEnded(reason: String) {}
         fun onRelayLog(line: String) {}
+        fun onVideoChanged(enabled: Boolean) {}
+        fun onVideoFrame(jpeg: ByteArray) {}
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -24,8 +26,12 @@ object RelayHub {
     @Volatile var engine: RelayCallEngine? = null
     @Volatile var messaging: MobileMessagingSession? = null
     @Volatile var identity: AndroidRelayIdentity? = null
+    @Volatile var pins: PeerKeyPins? = null
     @Volatile var number: String = ""
     @Volatile var connected: Boolean = false
+
+    /** True while a screen that can show the incoming-call dialog is resumed. */
+    @Volatile var uiVisible: Boolean = false
 
     fun addListener(listener: Listener) {
         if (!listeners.contains(listener)) listeners.add(listener)
@@ -49,6 +55,14 @@ object RelayHub {
 
     fun ended(reason: String) {
         post { listeners.forEach { it.onCallEnded(reason) } }
+    }
+
+    fun videoChanged(enabled: Boolean) {
+        post { listeners.forEach { it.onVideoChanged(enabled) } }
+    }
+
+    fun videoFrame(jpeg: ByteArray) {
+        post { listeners.forEach { it.onVideoFrame(jpeg) } }
     }
 
     fun log(line: String) {

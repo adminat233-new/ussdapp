@@ -5,11 +5,13 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.View
@@ -17,6 +19,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -29,6 +32,7 @@ import io.livekit.android.room.Room
 import io.livekit.android.room.track.VideoTrack
 import io.livekit.android.room.track.DataPublishReliability
 import com.ussdapp.relay.RelayHub
+import com.ussdapp.relay.RelayVideoCamera
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -57,10 +61,25 @@ class CallActivity : Activity(), RelayHub.Listener {
     private var relayMode = false
     private var relayEnded = false
     private var relayStartedAt = 0L
+    private var relayWantsVideo = false
     private lateinit var relayStatus: TextView
     private lateinit var relayMedia: TextView
     private lateinit var relayMute: Button
+    private lateinit var relayVideoToggle: Button
     private lateinit var relayHangup: Button
+    private lateinit var relayStage: FrameLayout
+    private lateinit var relayRemoteVideo: ImageView
+    private lateinit var relayLocalVideo: ImageView
+    private lateinit var relayStageHint: TextView
+    private var relayCamera: RelayVideoCamera? = null
+    private val videoDecoder = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "ussd-relay-video-ui").apply { isDaemon = true }
+    }
+    @Volatile private var decodingRemote = false
+    @Volatile private var decodingLocal = false
+    private var lastRemoteDecodeAt = 0L
+    private var lastLocalPreviewAt = 0L
+    private var remoteFrames = 0L
     private val relayTicker = android.os.Handler(Looper.getMainLooper())
     private val relayTick = object : Runnable {
         override fun run() {
@@ -69,12 +88,19 @@ class CallActivity : Activity(), RelayHub.Listener {
             if (relayStartedAt == 0L && engine.active) relayStartedAt = System.currentTimeMillis()
             val seconds = if (relayStartedAt == 0L) 0 else (System.currentTimeMillis() - relayStartedAt) / 1000
             val route = if (engine.active) {
-                val proof = if (engine.peerProvedMedia) "peer confirmed the audio" else "waiting for the peer's receipt"
-                "Media: AES-CTR encrypted, carried by the relay - $proof"
+                val proof = if (engine.peerProvedMedia) "peer confirmed the media" else "waiting for the peer's receipt"
+                val video = when {
+                    engine.videoEnabled && remoteFrames > 0 -> "  ·  video ${remoteFrames} frames in"
+                    engine.videoEnabled -> "  ·  video on, no frame received yet"
+                    else -> ""
+                }
+                "Media: AES-CTR encrypted, carried by the relay - $proof$video"
             } else {
                 "Media: not flowing yet"
             }
             relayMedia.text = route + if (engine.active) "  ·  ${seconds}s" else ""
+            if (engine.active && engine.videoWanted != relayWantsVideo) applyRelayVideo(engine.videoWanted)
+            if (::relayVideoToggle.isInitialized) relayVideoToggle.isEnabled = engine.active
             relayTicker.postDelayed(this, 1000)
         }
     }
@@ -113,7 +139,9 @@ class CallActivity : Activity(), RelayHub.Listener {
         val relayDial = intent.getStringExtra("relay_dial")
         val relayAccept = intent.getBooleanExtra("relay_accept", false)
         if (relayDial != null || relayAccept) {
-            showRelayCall(relayDial, relayAccept)
+            relayWantsVideo = intent.getBooleanExtra("relay_video", false)
+            getSystemService(android.app.NotificationManager::class.java)?.cancel(RelayService.CALL_ID)
+            showRelayCall(relayDial, relayAccept, relayWantsVideo)
             return
         }
         val preferences = getSharedPreferences("assistant", MODE_PRIVATE)
@@ -298,9 +326,15 @@ class CallActivity : Activity(), RelayHub.Listener {
      * uses, carried inside the relay's TCP session because a phone cannot
      * expect inbound UDP through a carrier NAT.
      */
-    private fun showRelayCall(dial: String?, accept: Boolean) {
+    private fun showRelayCall(dial: String?, accept: Boolean, video: Boolean) {
         relayMode = true
+        relayWantsVideo = video
         RelayHub.addListener(this)
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(15, 23, 42)
         window.navigationBarColor = Color.rgb(15, 23, 42)
         val root = LinearLayout(this).apply {
@@ -325,9 +359,39 @@ class CallActivity : Activity(), RelayHub.Listener {
             text = "Media: not flowing yet"
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, 0, 0, dp(18))
+            setPadding(0, 0, 0, dp(12))
         }
         root.addView(relayMedia)
+
+        relayStage = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = if (video) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(240)
+            ).apply { bottomMargin = dp(14) }
+        }
+        relayRemoteVideo = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "The other side's camera"
+        }
+        relayStage.addView(relayRemoteVideo, FrameLayout.LayoutParams(-1, -1))
+        relayStageHint = TextView(this).apply {
+            text = if (video) "Waiting for the camera picture..." else "Video is off"
+            textSize = 13f
+            setTextColor(Color.rgb(226, 232, 240))
+            gravity = Gravity.CENTER
+        }
+        relayStage.addView(relayStageHint, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        relayLocalVideo = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            contentDescription = "This phone's camera preview"
+        }
+        relayStage.addView(relayLocalVideo, FrameLayout.LayoutParams(dp(96), dp(72), Gravity.END or Gravity.BOTTOM).apply {
+            setMargins(0, 0, dp(8), dp(8))
+        })
+        root.addView(relayStage)
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         relayMute = Button(this).apply {
@@ -340,6 +404,21 @@ class CallActivity : Activity(), RelayHub.Listener {
                 text = if (active.isMuted) "Unmute" else "Mute"
             }
         }
+        relayVideoToggle = Button(this).apply {
+            text = if (video) "Turn video off" else "Turn video on"
+            isAllCaps = false
+            isEnabled = false
+            contentDescription = "Turn this phone's camera on or off during the call"
+            setOnClickListener {
+                val engine = RelayHub.engine ?: return@setOnClickListener
+                if (!engine.active) return@setOnClickListener
+                if (engine.videoEnabled) {
+                    engine.setVideoEnabled(false, true)
+                } else {
+                    requestCameraAndMicrophone { engine.setVideoEnabled(true, true) }
+                }
+            }
+        }
         relayHangup = Button(this).apply {
             text = "Hang up"
             isAllCaps = false
@@ -350,14 +429,15 @@ class CallActivity : Activity(), RelayHub.Listener {
                 finish()
             }
         }
-        actions.addView(relayMute, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        actions.addView(relayMute, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        actions.addView(relayVideoToggle, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
         actions.addView(relayHangup, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(actions)
 
         root.addView(TextView(this).apply {
             text = "Signalling is the desktop app's INVITE/ACCEPT handshake, signed with this phone's RSA identity. " +
-                "Audio is 16 kHz mono PCM in 20 ms frames, AES-CTR encrypted, carried in the relay's RM lines. " +
-                "Video to app numbers and direct UDP media are not part of this Android build."
+                "Audio is 16 kHz mono PCM in 20 ms frames; video is 320x240 MJPEG in the desktop app's chunk format. " +
+                "Both are AES-CTR encrypted and carried in the relay's RM lines. Direct UDP media is not part of this Android build."
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, dp(18), 0, 0)
@@ -376,12 +456,23 @@ class CallActivity : Activity(), RelayHub.Listener {
         if (accept) {
             if (engine.inCall) {
                 relayStatus.text = "Connected to ${engine.peerNumber ?: "the caller"}."
+                if (engine.videoEnabled) applyRelayVideo(true)
+            } else if (video) {
+                requestCameraAndMicrophone { engine.accept() }
             } else {
                 requestMicrophone { engine.accept() }
             }
         } else if (dial != null) {
             if (engine.inCall) {
                 relayStatus.text = "Call to #$dial is already in progress."
+            } else if (video) {
+                requestCameraAndMicrophone {
+                    try {
+                        engine.dial(dial, true)
+                    } catch (error: Exception) {
+                        relayStatus.text = error.message ?: "The call could not be placed."
+                    }
+                }
             } else {
                 requestMicrophone {
                     try {
@@ -392,6 +483,7 @@ class CallActivity : Activity(), RelayHub.Listener {
                 }
             }
         }
+        if (engine.videoEnabled) applyRelayVideo(true)
         relayTicker.post(relayTick)
     }
 
@@ -403,11 +495,108 @@ class CallActivity : Activity(), RelayHub.Listener {
     override fun onCallEnded(reason: String) {
         if (!relayMode) return
         relayEnded = true
+        stopRelayCamera()
         if (::relayStatus.isInitialized) relayStatus.text = reason
         if (::relayMedia.isInitialized) relayMedia.text = "Media stopped."
         if (::relayHangup.isInitialized) relayHangup.isEnabled = false
         if (::relayMute.isInitialized) relayMute.isEnabled = false
+        if (::relayVideoToggle.isInitialized) relayVideoToggle.isEnabled = false
+        if (::relayStageHint.isInitialized) relayStageHint.text = "Call ended"
         relayTicker.postDelayed({ if (!isFinishing) finish() }, 2500)
+    }
+
+    // ---- relay video ----
+
+    override fun onVideoChanged(enabled: Boolean) {
+        if (!relayMode) return
+        applyRelayVideo(enabled)
+    }
+
+    override fun onVideoFrame(jpeg: ByteArray) {
+        if (!relayMode || relayEnded) return
+        val now = SystemClock.elapsedRealtime()
+        if (decodingRemote || now - lastRemoteDecodeAt < 60) return
+        lastRemoteDecodeAt = now
+        decodingRemote = true
+        videoDecoder.execute {
+            val bitmap = try {
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+            } catch (_: Throwable) {
+                null
+            }
+            runOnUiThread {
+                decodingRemote = false
+                if (bitmap == null || !relayMode || relayEnded) return@runOnUiThread
+                relayRemoteVideo.setImageBitmap(bitmap)
+                relayStageHint.visibility = View.GONE
+                remoteFrames++
+            }
+        }
+    }
+
+    private fun applyRelayVideo(enabled: Boolean) {
+        relayWantsVideo = enabled
+        if (!::relayStage.isInitialized) return
+        relayStage.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (::relayVideoToggle.isInitialized) {
+            relayVideoToggle.text = if (enabled) "Turn video off" else "Turn video on"
+        }
+        if (enabled) {
+            startRelayCamera()
+        } else {
+            stopRelayCamera()
+        }
+    }
+
+    private fun startRelayCamera() {
+        if (relayCamera != null) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            relayStageHint.visibility = View.VISIBLE
+            relayStageHint.text = "Camera permission is needed to send video. The call continues with voice."
+            return
+        }
+        val camera = RelayVideoCamera(this) { jpeg ->
+            RelayHub.engine?.sendVideoFrame(jpeg)
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastLocalPreviewAt >= 500 && !decodingLocal) {
+                lastLocalPreviewAt = now
+                decodingLocal = true
+                videoDecoder.execute {
+                    val bitmap = try {
+                        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    runOnUiThread {
+                        decodingLocal = false
+                        if (bitmap != null && relayMode && !relayEnded) {
+                            relayLocalVideo.setImageBitmap(bitmap)
+                            relayLocalVideo.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+        }
+        relayCamera = camera
+        relayStageHint.visibility = View.VISIBLE
+        relayStageHint.text = "Opening the camera..."
+        if (!camera.start()) {
+            relayCamera = null
+            val why = camera.failure ?: "the camera could not be opened"
+            relayStageHint.text = "Camera unavailable: $why. The call continues with voice."
+            RelayHub.engine?.setVideoEnabled(false, true)
+        } else {
+            relayStageHint.text = "Sending this phone's camera over the relay..."
+        }
+    }
+
+    private fun stopRelayCamera() {
+        relayCamera?.stop()
+        relayCamera = null
+        if (::relayLocalVideo.isInitialized) {
+            relayLocalVideo.setImageBitmap(null)
+            relayLocalVideo.visibility = View.GONE
+        }
     }
 
     @Deprecated("Back should end the call, not leave it running invisibly")
@@ -455,23 +644,34 @@ class CallActivity : Activity(), RelayHub.Listener {
         if (requestCode != requestMediaPermissions) return
         val action = pendingAction
         pendingAction = null
+        val micGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (relayMode) {
+            if (micGranted) {
+                // A denied camera is not a reason to drop the call: the engine
+                // answers, the camera start reports why, and VIDEO is turned off
+                // with a VIDSWITCH|0 so the other side stops expecting frames.
+                try {
+                    action?.invoke()
+                } catch (error: Exception) {
+                    val why = error.message ?: "The call could not continue."
+                    if (::relayStatus.isInitialized) relayStatus.text = why
+                }
+            } else {
+                val why = "Microphone permission was denied, so no call media was started."
+                if (::relayStatus.isInitialized) relayStatus.text = why
+                RelayHub.engine?.reject()
+                finish()
+            }
+            return
+        }
         if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
             try {
                 action?.invoke()
             } catch (error: Exception) {
-                val why = error.message ?: "The call could not continue."
-                if (::relayStatus.isInitialized) relayStatus.text = why else setStatus(why)
-                if (relayMode) RelayHub.engine?.reject()
+                setStatus(error.message ?: "The call could not continue.")
             }
         } else {
-            val why = "Microphone permission was denied, so no call media was started."
-            if (::relayStatus.isInitialized) relayStatus.text = why else setStatus(why)
-            if (relayMode) {
-                // Do not leave the other side ringing at a phone that cannot
-                // answer: the call is refused, then the screen closes.
-                RelayHub.engine?.reject()
-                finish()
-            }
+            setStatus("Microphone permission was denied, so no call media was started.")
         }
     }
 
@@ -1010,6 +1210,8 @@ class CallActivity : Activity(), RelayHub.Listener {
         if (relayMode) {
             RelayHub.removeListener(this)
             relayTicker.removeCallbacksAndMessages(null)
+            stopRelayCamera()
+            videoDecoder.shutdownNow()
             if (!isChangingConfigurations && !relayEnded) RelayHub.engine?.hangup()
             super.onDestroy()
             return

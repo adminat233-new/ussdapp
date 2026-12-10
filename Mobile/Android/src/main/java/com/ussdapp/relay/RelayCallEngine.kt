@@ -5,6 +5,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -17,24 +18,34 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * A Windows-compatible relay call: the same INVITE/ACCEPT/CONFIRM/BYE
  * signalling the desktop app sends, the same RFC 3526 DH key agreement, and
- * the same AES-CTR media datagram - carried inside relay `RM` lines because a
+ * the same AES-CTR media datagrams - carried inside relay `RM` lines because a
  * phone on a carrier network cannot rely on inbound UDP.
  *
+ * Audio is 16 kHz mono PCM. Video is the desktop app's MJPEG chunk format:
+ * each JPEG is cut into 1200-byte chunks and every chunk carries a six-byte
+ * big-endian header (frameId, chunkIndex, chunkCount) inside the ciphertext.
+ * The video IV is derived from `(frameId << 16) | chunkIndex` exactly as
+ * `VoipService.IxFrom` does, not from the audio sequence counter.
+ *
  * What this deliberately does not do: no direct UDP candidate discovery, no
- * video (MJPEG) path, no onion/mesh hop. Those remain Windows-only, and the
- * UI says so rather than pretending a fallback is the same thing.
+ * STUN/MPORT, no onion/mesh hop. Media is relay-only, and the UI says so
+ * rather than pretending a fallback is the same thing.
  */
 class RelayCallEngine(
     private val identity: AndroidRelayIdentity,
     private val relay: RelayClient,
     private val displayName: String,
+    private val pins: PeerKeyPins,
     private val onState: (String) -> Unit,
     private val onIncoming: (from: String, video: Boolean, verified: Boolean) -> Unit,
-    private val onEnded: (String) -> Unit
+    private val onEnded: (String) -> Unit,
+    private val onVideoFrame: (jpeg: ByteArray) -> Unit = {},
+    private val onVideoChanged: (enabled: Boolean) -> Unit = {}
 ) {
     companion object {
         // Same packets and framing as Csharp/VoipService.cs.
         private const val PKT_AUDIO: Byte = 1
+        private const val PKT_VIDEO: Byte = 2
         private const val PKT_KEEPALIVE: Byte = 4
         private const val PKT_ACK: Byte = 5
 
@@ -42,6 +53,13 @@ class RelayCallEngine(
         private const val FRAME_BYTES = 640        // 20 ms of mono s16le
         private const val INVITE_TIMEOUT_MS = 45_000L
         private const val PEER_SILENCE_MS = 20_000L
+
+        // Mirror of the Windows camera sender: 1200-byte chunks, at most 128
+        // per frame, 15-bit frame ids that wrap.
+        private const val VIDEO_CHUNK = 1200
+        private const val MAX_VIDEO_CHUNKS = 128
+        private const val MAX_VIDEO_FRAME = 128 * 1024
+        private const val FRAME_ID_MASK = 0x7FFF
 
         // RFC 3526 2048-bit MODP group, exactly the constant in VoipService.cs.
         private val P = BigInteger(
@@ -59,6 +77,7 @@ class RelayCallEngine(
     private enum class Phase { IDLE, OUTGOING, INCOMING, ACTIVE }
 
     private val lock = Any()
+    private val videoLock = Any()
     private val timers: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "ussd-relay-call-timer").apply { isDaemon = true }
     }
@@ -71,6 +90,8 @@ class RelayCallEngine(
     @Volatile private var verified = false
     @Volatile private var muted = false
     @Volatile private var incomingVideo = false
+    @Volatile private var videoActive = false
+    @Volatile private var videoRequested = false
     @Volatile private var incomingFrom: String? = null
     @Volatile private var lastMediaAt = 0L
     @Volatile private var peerProved = false
@@ -84,6 +105,8 @@ class RelayCallEngine(
     private var inviteTimeout: ScheduledFuture<*>? = null
     private var watchdog: ScheduledFuture<*>? = null
     private var txSeq = 0L
+    private var lastVideoFrameId = 0
+    private val videoChunks = ConcurrentHashMap<Int, ByteArray>()
 
     private var record: android.media.AudioRecord? = null
     private var track: android.media.AudioTrack? = null
@@ -98,6 +121,8 @@ class RelayCallEngine(
     val isVerified: Boolean get() = verified
     val peerProvedMedia: Boolean get() = peerProved
     val incomingNumber: String? get() = incomingFrom
+    val videoEnabled: Boolean get() = videoActive
+    val videoWanted: Boolean get() = videoRequested || videoActive || incomingVideo
 
     // ---- outbound ----
 
@@ -105,11 +130,6 @@ class RelayCallEngine(
         if (!peerNumber.matches(Regex("[0-9]{7,15}"))) error("Enter a valid app number.")
         synchronized(lock) {
             check(phase == Phase.IDLE) { "A call is already in progress." }
-            if (video) {
-                // Video over the relay needs the MJPEG chunk path; voice is the
-                // honest option until that is implemented on Android.
-                throw IllegalStateException("Video calling to app numbers is not available on Android yet. Start a voice call instead.")
-            }
             val crypto = Dh()
             peer = peerNumber
             callId = hex(4)
@@ -119,11 +139,17 @@ class RelayCallEngine(
             peerProved = false
             rxFrames = 0
             key = null
+            videoRequested = video
+            videoActive = false
+            videoChunks.clear()
             phase = Phase.OUTGOING
             val id = callId!!
             val sig = sign("CALL|$id|${crypto.pub}")
-            val line = "INVITE|$id|0|$displayName|${crypto.pub}|${identity.publicKey}|$sig|mtoken=$mediaToken"
-            onState("Calling #$peerNumber over the relay (encrypted signalling)...")
+            val line = "INVITE|$id|${if (video) "1" else "0"}|$displayName|${crypto.pub}|${identity.publicKey}|$sig|mtoken=$mediaToken"
+            onState(
+                if (video) "Calling #$peerNumber with video over the relay (encrypted signalling)..."
+                else "Calling #$peerNumber over the relay (encrypted signalling)..."
+            )
             relay.sendCallSignal(peerNumber, line)
             inviteTimeout = timers.schedule({
                 if (phase == Phase.OUTGOING) {
@@ -139,16 +165,23 @@ class RelayCallEngine(
         val crypto = Dh()
         val sig: String
         val acceptLine: String
+        val withVideo: Boolean
         synchronized(lock) {
             check(phase == Phase.INCOMING) { "There is no incoming call to answer." }
             val peerPub = pendingPeerPub ?: error("The incoming call has no key to answer.")
             pendingId = callId ?: error("The incoming call has no id.")
             pendingPeer = peer ?: error("The incoming call has no peer.")
+            inviteTimeout?.cancel(false)
+            inviteTimeout = null
+            withVideo = incomingVideo
             dh = crypto
             mediaToken = hex(8)
             verified = true
             peerProved = false
             rxFrames = 0
+            videoRequested = withVideo
+            videoActive = false
+            videoChunks.clear()
             phase = Phase.ACTIVE
             acceptLine = "ACCEPT|$pendingId|${crypto.pub}|${identity.publicKey}|" +
                 sign("CALL|$pendingId|${crypto.pub}") + "|mtoken=$mediaToken"
@@ -158,6 +191,7 @@ class RelayCallEngine(
         relay.sendCallSignal(pendingPeer, acceptLine)
         onState("Answering #$pendingPeer - media is encrypted and relayed.")
         startMedia()
+        if (withVideo) requestVideo(true, false)
     }
 
     fun reject() {
@@ -182,6 +216,25 @@ class RelayCallEngine(
 
     fun setMuted(value: Boolean) {
         muted = value
+    }
+
+    /**
+     * Turns the camera path on or off. A mid-call change is announced with the
+     * desktop app's `VIDSWITCH|1` / `VIDSWITCH|0` signal; accepting a video
+     * invitation already negotiated video in the INVITE/ACCEPT pair, so no
+     * extra signal is sent there.
+     */
+    fun setVideoEnabled(enabled: Boolean, notifyPeer: Boolean) {
+        if (phase == Phase.IDLE) {
+            videoRequested = enabled
+            return
+        }
+        if (phase != Phase.ACTIVE) {
+            videoRequested = enabled
+            return
+        }
+        if (enabled == videoActive) return
+        requestVideo(enabled, notifyPeer)
     }
 
     fun sendDtmf(digit: String) {
@@ -237,7 +290,16 @@ class RelayCallEngine(
             // the signalling line, and this app refuses plaintext chat by design.
             "MPORT" -> true
             "VIDSWITCH" -> {
-                if (from == peer) onState("#${from} toggled video; this Android build carries voice only.")
+                if (from == peer && phase == Phase.ACTIVE) {
+                    val wantsVideo = payload.split('|').getOrNull(1) == "1"
+                    if (wantsVideo) {
+                        onState("#${from} added video - opening the camera.")
+                        requestVideo(true, false)
+                    } else {
+                        onState("#${from} dropped video - continuing as a voice call.")
+                        requestVideo(false, false)
+                    }
+                }
                 true
             }
             else -> false
@@ -269,6 +331,10 @@ class RelayCallEngine(
                 if (!playQueue.offer(plain)) {
                     // A stalled audio device must not grow without bound.
                 }
+            }
+            PKT_VIDEO -> {
+                lastMediaAt = System.currentTimeMillis()
+                reassembleVideo(plain)
             }
             PKT_KEEPALIVE -> lastMediaAt = System.currentTimeMillis()
             PKT_ACK -> {
@@ -323,6 +389,7 @@ class RelayCallEngine(
             runCatching { relay.sendCallSignal(from, "REJECT|$id") }
             return
         }
+        if (!pinPeerKey(from, peerIdent, id, incoming = true)) return
         synchronized(lock) {
             if (phase != Phase.IDLE) return
             peer = from
@@ -332,10 +399,22 @@ class RelayCallEngine(
             pendingPeerIdent = peerIdent
             incomingVideo = video
             incomingFrom = from
+            videoRequested = video
+            videoActive = false
             dh = null
             key = null
             verified = true
             phase = Phase.INCOMING
+            inviteTimeout = timers.schedule({
+                if (phase == Phase.INCOMING) {
+                    val pendingId = callId
+                    val pendingPeer = peer
+                    finish("Missed the call from #${pendingPeer ?: "unknown"}: no answer in 45 seconds.", false)
+                    if (pendingId != null && pendingPeer != null) {
+                        runCatching { relay.sendCallSignal(pendingPeer, "REJECT|$pendingId") }
+                    }
+                }
+            }, INVITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         }
         onIncoming(from, video, true)
     }
@@ -355,6 +434,8 @@ class RelayCallEngine(
             runCatching { relay.sendCallSignal(from, "REJECT|$id") }
             return
         }
+        if (!pinPeerKey(from, peerIdent, id, incoming = false)) return
+        val wantsVideo: Boolean
         synchronized(lock) {
             inviteTimeout?.cancel(false)
             key = crypto.sharedKey(peerDh)
@@ -363,10 +444,145 @@ class RelayCallEngine(
             rxFrames = 0
             phase = Phase.ACTIVE
             lastMediaAt = System.currentTimeMillis()
+            wantsVideo = videoRequested
+            videoActive = false
         }
         runCatching { relay.sendCallSignal(from, "CONFIRM|$id") }
         onState("Connected to #$from - media is encrypted and relayed.")
         startMedia()
+        if (wantsVideo) requestVideo(true, false)
+    }
+
+    /**
+     * Checks the peer's identity key against the pin chat already keeps. A
+     * changed key is refused and the old pin is never overwritten; a first
+     * sight is pinned and announced as TOFU. Returns true when the call may
+     * continue.
+     */
+    private fun pinPeerKey(from: String, publicKey: String, callId: String, incoming: Boolean): Boolean {
+        val verdict = try {
+            pins.observe(from, publicKey)
+        } catch (error: Exception) {
+            onState("REFUSED the call from #$from: the identity pin could not be stored (${error.message ?: "storage error"}).")
+            runCatching { relay.sendCallSignal(from, "REJECT|$callId") }
+            return false
+        }
+        when (verdict) {
+            PeerKeyPins.Verdict.CHANGED -> {
+                val fingerprint = WindowsSealedMessage.fingerprint(publicKey)
+                onState(
+                    "REFUSED the ${if (incoming) "call" else "answer"} from #$from: its identity key changed to $fingerprint. " +
+                        "Calls and messages stay blocked for that number until you forget the old pin on the Dialer page."
+                )
+                if (incoming) {
+                    runCatching { relay.sendCallSignal(from, "REJECT|$callId") }
+                } else {
+                    finish("REFUSED: #$from answered with a different identity key than the one already pinned.", true)
+                    runCatching { relay.sendCallSignal(from, "REJECT|$callId") }
+                }
+                return false
+            }
+            PeerKeyPins.Verdict.FIRST_SEEN ->
+                onState("First-seen call key pinned for #$from: ${WindowsSealedMessage.fingerprint(publicKey)}. Verify it out of band.")
+            PeerKeyPins.Verdict.KNOWN -> Unit
+        }
+        return true
+    }
+
+    // ---- video ----
+
+    private fun requestVideo(enabled: Boolean, notifyPeer: Boolean) {
+        videoRequested = enabled
+        videoActive = enabled
+        val target = peer
+        if (enabled) {
+            synchronized(videoLock) { videoChunks.clear() }
+        }
+        if (notifyPeer && target != null) {
+            runCatching { relay.sendCallSignal(target, if (enabled) "VIDSWITCH|1" else "VIDSWITCH|0") }
+        }
+        onState(if (enabled) "Video is on: sending 320x240 MJPEG frames over the relay." else "Video is off: the call continues as voice.")
+        onVideoChanged(enabled)
+    }
+
+    /**
+     * Cuts one JPEG into the desktop app's chunks. Safe to call from a camera
+     * thread; a frame is dropped rather than split when the key is not ready.
+     */
+    fun sendVideoFrame(jpeg: ByteArray) {
+        if (phase != Phase.ACTIVE || !videoActive) return
+        if (key == null) return
+        if (jpeg.isEmpty() || jpeg.size > MAX_VIDEO_FRAME) return
+        val count = (jpeg.size + VIDEO_CHUNK - 1) / VIDEO_CHUNK
+        if (count > MAX_VIDEO_CHUNKS) {
+            onState("A camera frame was too large to send (${jpeg.size} bytes); it was skipped.")
+            return
+        }
+        val frameId: Int
+        synchronized(lock) {
+            lastVideoFrameId = (lastVideoFrameId + 1) and FRAME_ID_MASK
+            frameId = lastVideoFrameId
+        }
+        for (index in 0 until count) {
+            val offset = index * VIDEO_CHUNK
+            val length = minOf(VIDEO_CHUNK, jpeg.size - offset)
+            val plain = ByteArray(6 + length)
+            plain[0] = ((frameId ushr 8) and 0xFF).toByte()
+            plain[1] = (frameId and 0xFF).toByte()
+            plain[2] = ((index ushr 8) and 0xFF).toByte()
+            plain[3] = (index and 0xFF).toByte()
+            plain[4] = ((count ushr 8) and 0xFF).toByte()
+            plain[5] = (count and 0xFF).toByte()
+            System.arraycopy(jpeg, offset, plain, 6, length)
+            val seq = (frameId.toLong() shl 16) or index.toLong()
+            try {
+                sendMedia(packet(PKT_VIDEO, plain, seq))
+            } catch (_: Exception) {
+                // Frame chunks are best effort; audio and the watchdog still
+                // decide whether the call is alive.
+                return
+            }
+        }
+    }
+
+    /**
+     * Decrypts, orders and reassembles the desktop app's video chunks. The
+     * 6-byte header and the 128-chunk ceiling are the receiver's only guards,
+     * so a corrupt count is dropped before it can allocate.
+     */
+    private fun reassembleVideo(plain: ByteArray) {
+        if (plain.size < 7) return
+        val frameId = ((plain[0].toInt() and 0xFF) shl 8) or (plain[1].toInt() and 0xFF)
+        val index = ((plain[2].toInt() and 0xFF) shl 8) or (plain[3].toInt() and 0xFF)
+        val count = ((plain[4].toInt() and 0xFF) shl 8) or (plain[5].toInt() and 0xFF)
+        if (count !in 1..MAX_VIDEO_CHUNKS || index !in 0 until count) return
+        val chunk = plain.copyOfRange(6, plain.size)
+        val base = frameId shl 8
+        var assembled: ByteArray? = null
+        synchronized(videoLock) {
+            if (videoChunks.size > 2048) videoChunks.clear()
+            videoChunks[base or index] = chunk
+            var total = 0
+            for (i in 0 until count) {
+                val part = videoChunks[base or i] ?: return@synchronized
+                total += part.size
+            }
+            if (total > MAX_VIDEO_FRAME) {
+                for (i in 0 until count) videoChunks.remove(base or i)
+                return@synchronized
+            }
+            val frame = ByteArray(total)
+            var offset = 0
+            for (i in 0 until count) {
+                val part = videoChunks.remove(base or i) ?: return@synchronized
+                System.arraycopy(part, 0, frame, offset, part.size)
+                offset += part.size
+            }
+            assembled = frame
+        }
+        val frame = assembled ?: return
+        rxFrames++
+        onVideoFrame(frame)
     }
 
     // ---- media ----
@@ -524,12 +740,16 @@ class RelayCallEngine(
         sendMedia(packet(PKT_ACK, count + mac))
     }
 
-    private fun packet(type: Byte, plaintext: ByteArray): ByteArray {
+    private fun packet(type: Byte, plaintext: ByteArray, seqOverride: Long? = null): ByteArray {
         val k = key ?: error("no call key")
         val seq: Long
-        synchronized(lock) {
-            txSeq += 1
-            seq = txSeq
+        if (seqOverride != null) {
+            seq = seqOverride
+        } else {
+            synchronized(lock) {
+                txSeq += 1
+                seq = txSeq
+            }
         }
         val iv = ByteArray(16)
         iv[0] = type
@@ -547,10 +767,12 @@ class RelayCallEngine(
     private fun finish(reason: String, notifyPeer: Boolean) {
         val id: String?
         val target: String?
+        val wasVideo: Boolean
         synchronized(lock) {
             if (phase == Phase.IDLE) return
             id = callId
             target = peer
+            wasVideo = videoActive
             phase = Phase.IDLE
             inviteTimeout?.cancel(false)
             inviteTimeout = null
@@ -567,11 +789,15 @@ class RelayCallEngine(
             verified = false
             mediaToken = null
             lastMediaAt = 0
+            videoActive = false
+            videoRequested = false
+            synchronized(videoLock) { videoChunks.clear() }
         }
         if (notifyPeer && id != null && target != null) {
             runCatching { relay.sendCallSignal(target, "BYE|$id") }
         }
         onState(reason)
+        if (wasVideo) onVideoChanged(false)
         onEnded(reason)
     }
 

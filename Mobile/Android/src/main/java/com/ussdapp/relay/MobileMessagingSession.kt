@@ -13,9 +13,8 @@ class MobileMessagingSession(
     private val identity: AndroidRelayIdentity,
     private val onEvent: (String) -> Unit
 ) {
-    private val preferences = context.applicationContext.getSharedPreferences("trusted_peers", Context.MODE_PRIVATE)
+    private val pins = PeerKeyPins(context)
     private val peerKeys = ConcurrentHashMap<String, String>()
-    private val blockedPeers = ConcurrentHashMap.newKeySet<String>()
     private val pending = ArrayList<Pair<String, String>>()
     private val lock = Any()
 
@@ -38,7 +37,7 @@ class MobileMessagingSession(
     fun sendChat(to: String, text: String): Boolean {
         require(to.matches(Regex("[0-9]{4,20}"))) { "Enter a valid app number." }
         require(text.isNotBlank() && text.length <= 10000) { "Message must contain 1 to 10000 characters." }
-        check(to !in blockedPeers) { "This peer's identity key changed; messaging is blocked." }
+        check(!pins.isBlocked(to)) { "This peer's identity key changed; messaging is blocked." }
         val key = peerKeys[to]
         if (key == null) {
             val queued = to to text
@@ -73,22 +72,18 @@ class MobileMessagingSession(
                     onEvent("Rejected an invalid identity-key proof for #$number.")
                     return
                 }
-                val old = preferences.getString(number, null)
-                if (old != null && old != publicKey) {
-                    peerKeys.remove(number)
-                    blockedPeers.add(number)
-                    discardPending(number)
-                    val fingerprint = WindowsSealedMessage.fingerprint(publicKey)
-                    onEvent("SECURITY WARNING: #$number's identity key changed to $fingerprint. Messages are blocked until verified.")
-                    return
-                }
-                if (old == null) {
-                    check(preferences.edit().putString(number, publicKey).commit()) {
-                        "Could not persist the peer identity pin."
+                when (pins.observe(number, publicKey)) {
+                    PeerKeyPins.Verdict.CHANGED -> {
+                        peerKeys.remove(number)
+                        discardPending(number)
+                        val fingerprint = WindowsSealedMessage.fingerprint(publicKey)
+                        onEvent("SECURITY WARNING: #$number's identity key changed to $fingerprint. Messages and calls are blocked until you forget the old pin.")
+                        return
                     }
-                    onEvent("First-seen identity key pinned for #$number: ${WindowsSealedMessage.fingerprint(publicKey)}. Verify this fingerprint out of band.")
+                    PeerKeyPins.Verdict.FIRST_SEEN ->
+                        onEvent("First-seen identity key pinned for #$number: ${WindowsSealedMessage.fingerprint(publicKey)}. Verify this fingerprint out of band.")
+                    PeerKeyPins.Verdict.KNOWN -> Unit
                 }
-                blockedPeers.remove(number)
                 peerKeys[number] = publicKey
                 flushPending(number, publicKey)
             }
@@ -127,7 +122,7 @@ class MobileMessagingSession(
     }
 
     private fun receiveMessage(from: String, wire: String) {
-        if (from in blockedPeers) {
+        if (pins.isBlocked(from)) {
             onEvent("Rejected message from #$from because its identity key changed.")
             return
         }
@@ -151,7 +146,7 @@ class MobileMessagingSession(
             onEvent("Rejected unsealed or unsupported message content from #$from.")
             return
         }
-        val senderKey = peerKeys[from] ?: preferences.getString(from, null)
+        val senderKey = peerKeys[from] ?: pins.pinned(from)
         if (senderKey == null) {
             relay.sendControl("PKQ|$from")
             onEvent("Message from #$from held until its signed identity key arrives.")

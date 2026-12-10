@@ -42,12 +42,14 @@ import com.ussdapp.relay.GeminiAssistant
 import com.ussdapp.relay.MobileAgent
 import com.ussdapp.relay.MobileIdentityStore
 import com.ussdapp.relay.MobileMessagingSession
+import com.ussdapp.relay.PeerKeyPins
 import com.ussdapp.relay.RelayCallEngine
 import com.ussdapp.relay.RelayClient
 import com.ussdapp.relay.RelayHub
 import com.ussdapp.relay.TrackerClient
 import com.ussdapp.relay.TrackerCredentialStore
 import com.ussdapp.relay.TrackerReply
+import com.ussdapp.relay.WindowsSealedMessage
 import java.net.URI
 import java.util.Locale
 
@@ -59,6 +61,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private val requestAudioPermission = 41
     private val requestSpeechInput = 42
     private val requestLocationPermission = 43
+    private val requestNotifications = 44
     private lateinit var agent: MobileAgent
     private lateinit var wakeNameInput: EditText
     private lateinit var commandInput: EditText
@@ -94,6 +97,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private var locationTimeout: Runnable? = null
     private var locationTargetUrl = ""
     private var locationTargetDeviceId = ""
+    private val pins by lazy { PeerKeyPins(this) }
     private var messaging: MobileMessagingSession? = null
     private var callDialogShowing = false
     private val mobileContacts = LinkedHashMap<String, String>()
@@ -489,6 +493,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             setTextIsSelectable(true)
         }
         relayPanel.addView(relayEventsView)
+        if (RelayHub.connected) {
+            appendRelayEvent(
+                "Already connected as #${RelayHub.number}. Incoming app-number calls can ring while this screen is closed."
+            )
+        }
 
         val trackerPanel = addSectionCard(appsContent, "Device tracking",
             "Pair devices you control with your HTTPS tracker service. Status and lost-mode actions run only when tapped. Location sharing is a separate one-time action and requires Android permission.")
@@ -644,6 +653,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val dialRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
+        val videoToggle = CheckBox(this).apply {
+            text = "Start with video (camera and microphone)"
+            isChecked = false
+            contentDescription = "Include this phone's camera when the app-number call connects"
+        }
         dialRow.addView(Button(this).apply {
             text = "Call app number"
             isAllCaps = false
@@ -671,6 +685,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 dialStatus.text = "Opening the encrypted call to #$digits..."
                 startActivity(Intent(this@MainActivity, CallActivity::class.java).apply {
                     putExtra("relay_dial", digits)
+                    putExtra("relay_video", videoToggle.isChecked)
                 })
             }
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
@@ -693,14 +708,55 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         dialPanel.addView(dialRow)
+        dialPanel.addView(videoToggle)
         dialPanel.addView(TextView(this).apply {
             text = "Your app number is " + MobileIdentityStore.format(identityStore.number) +
                 ". The other side needs USSD Manager Pro running and connected to the same relay. Voice is relayed " +
-                "in 20 ms encrypted frames; video to app numbers is not on Android yet."
+                "in 20 ms encrypted frames; video is 320x240 MJPEG in the desktop app's chunk format, also relayed and encrypted."
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, dp(12), 0, 0)
         })
+
+        val pinPanel = addSectionCard(dialerContent, "Peer identity pins",
+            "A first identity key seen for a 700 number is pinned and announced. If that number later answers with a different key, calls and messages are refused until you forget the old pin here.")
+        val pinRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val pinInput = EditText(this).apply {
+            hint = "700 123 4567"
+            inputType = android.text.InputType.TYPE_CLASS_PHONE
+            isSingleLine = true
+        }
+        pinRow.addView(pinInput, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        pinRow.addView(Button(this).apply {
+            text = "Forget pin"
+            isAllCaps = false
+            setOnClickListener {
+                val digits = MobileIdentityStore.digits(pinInput.text.toString())
+                if (digits.length !in 7..15) {
+                    appendRelayEvent("Enter the 700 app number whose pin you want to forget.")
+                    return@setOnClickListener
+                }
+                val pinned = pins.pinned(digits)
+                if (pinned == null) {
+                    appendRelayEvent("No identity key is pinned for #$digits.")
+                    return@setOnClickListener
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Forget the pinned key for #$digits?")
+                    .setMessage(
+                        "The current pin is ${WindowsSealedMessage.fingerprint(pinned)}.\n\n" +
+                            "Only do this if you have confirmed out of band that #$digits really has a new identity key " +
+                            "(for example after reinstalling the app). The next key seen will be pinned as a first sight."
+                    )
+                    .setPositiveButton("Forget pin") { _, _ ->
+                        pins.forget(digits)
+                        appendRelayEvent("Forgot the pinned identity key for #$digits. The next key seen will be pinned as a first sight.")
+                    }
+                    .setNegativeButton("Keep pin", null)
+                    .show()
+            }
+        }, LinearLayout.LayoutParams(-2, -2))
+        pinPanel.addView(pinRow)
 
         val videoPanel = addSectionCard(videoContent, "Voice and video rooms",
             "Create an invitation and share it with a friend, or join their invitation. Rooms use your configured LiveKit service; this is not 700 app-number dialling.")
@@ -1700,9 +1756,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                     identity,
                     client,
                     android.os.Build.MODEL ?: "Android",
+                    pins,
                     onState = { RelayHub.state(it) },
                     onIncoming = { from, video, verified -> RelayHub.incoming(from, video, verified) },
-                    onEnded = { reason -> RelayHub.ended(reason) }
+                    onEnded = { reason -> RelayHub.ended(reason) },
+                    onVideoFrame = { jpeg -> RelayHub.videoFrame(jpeg) },
+                    onVideoChanged = { enabled -> RelayHub.videoChanged(enabled) }
                 )
                 session.calls = engine
                 pendingSession = session
@@ -1714,9 +1773,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                         RelayHub.messaging = session
                         RelayHub.engine = engine
                         RelayHub.identity = identity
+                        RelayHub.pins = pins
                         RelayHub.number = number
                         RelayHub.connected = true
                         appendRelayEvent("Ready to call: dial a 700 app number from the Dialer page.")
+                        startRelayService()
                     } else {
                         session.close()
                         engine.shutdown()
@@ -1733,6 +1794,31 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 }
             }
         }, "ussd-mobile-connect").start()
+    }
+
+    private fun startRelayService() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), requestNotifications)
+        }
+        try {
+            RelayService.start(this)
+            appendRelayEvent("Background ringing is on while Android keeps this app alive; the notification says so and can be used to disconnect.")
+        } catch (error: Exception) {
+            RelayService.requested = false
+            appendRelayEvent("Background ringing could not be started: ${error.message ?: "foreground service refused"}")
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        RelayHub.uiVisible = true
+    }
+
+    override fun onPause() {
+        RelayHub.uiVisible = false
+        super.onPause()
     }
 
     private fun sendSecureMessage() {
@@ -1804,6 +1890,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 locationTargetDeviceId = ""
                 showTrackerResult("Location permission was denied. Nothing was read or shared.", "")
             }
+        } else if (requestCode == requestNotifications) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            appendRelayEvent(
+                if (granted) "Call notifications are allowed; incoming calls can ring with this screen closed."
+                else "Notifications are off, so an incoming call cannot show its Answer prompt while the app is in the background. Allow notifications in Android settings."
+            )
         }
     }
 
@@ -1905,17 +1997,19 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         callDialogShowing = true
         val kind = if (video) "video call" else "voice call"
         val trust = if (verified) {
-            "The invitation carries a valid identity signature for #$from."
+            "The invitation carries a valid signature for #$from, checked against the identity key pinned for that number."
         } else {
             "WARNING: this invitation is not signed by #$from's identity key."
         }
+        val device = if (video) "the microphone and camera are used only for the call" else "the microphone is used only for the call"
         val dialog = AlertDialog.Builder(this)
             .setTitle("Incoming encrypted $kind")
-            .setMessage("#$from is calling.\n\n$trust\n\nAnswering opens the call screen; the microphone is used only for the call.")
+            .setMessage("#$from is calling.\n\n$trust\n\nAnswering opens the call screen; $device.")
             .setPositiveButton("Answer") { _, _ ->
                 callDialogShowing = false
                 startActivity(Intent(this@MainActivity, CallActivity::class.java).apply {
                     putExtra("relay_accept", true)
+                    putExtra("relay_video", video)
                 })
             }
             .setNegativeButton("Decline") { _, _ ->
@@ -1934,15 +2028,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     override fun onDestroy() {
         relayConnectGeneration++
         RelayHub.removeListener(this)
+        RelayHub.uiVisible = false
         val activeLocationListener = locationListener
         if (activeLocationListener != null) {
             val manager = getSystemService(LOCATION_SERVICE) as LocationManager
             finishOneTimeLocationRequest(manager, mainHandler, activeLocationListener)
         }
         if (isFinishing) {
-            messaging?.close()
-            messaging = null
-            RelayHub.reset()
+            if (RelayService.requested) {
+                // The foreground service owns the session now. Closing it here
+                // would kill the one thing that can still receive a call.
+                messaging = null
+            } else {
+                messaging?.close()
+                messaging = null
+                RelayHub.reset()
+            }
         }
         speech?.stop()
         speech?.shutdown()

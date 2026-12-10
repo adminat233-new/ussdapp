@@ -7,6 +7,9 @@ $required = @(
     "Android\app\build.gradle",
     "Android\app\src\main\AndroidManifest.xml",
     "Android\app\src\main\java\com\ussdapp\mobile\MainActivity.kt",
+    "Android\app\src\main\java\com\ussdapp\mobile\CallActivity.kt",
+    "Android\app\src\main\java\com\ussdapp\mobile\RelayService.kt",
+    "Android\app\src\main\java\com\ussdapp\mobile\CallActionReceiver.kt",
     "Android\src\main\java\com\ussdapp\relay\GeminiAssistant.kt",
     "Android\src\main\java\com\ussdapp\relay\MobileAgent.kt",
     "Android\src\main\java\com\ussdapp\relay\RelayClient.kt",
@@ -14,6 +17,10 @@ $required = @(
     "Android\src\main\java\com\ussdapp\relay\AndroidRelayIdentity.kt",
     "Android\src\main\java\com\ussdapp\relay\WindowsSealedMessage.kt",
     "Android\src\main\java\com\ussdapp\relay\MobileMessagingSession.kt",
+    "Android\src\main\java\com\ussdapp\relay\PeerKeyPins.kt",
+    "Android\src\main\java\com\ussdapp\relay\RelayHub.kt",
+    "Android\src\main\java\com\ussdapp\relay\RelayCallEngine.kt",
+    "Android\src\main\java\com\ussdapp\relay\RelayVideoCamera.kt",
     "Android\SealedMessageCheck.kts",
     "Android\src\main\java\com\ussdapp\relay\TrackerClient.kt",
     "Android\src\main\java\com\ussdapp\relay\MobileFeatures.kt",
@@ -188,6 +195,66 @@ if ($iosAi -notmatch 'SecItemAdd' -or $iosAi -notmatch 'SecItemUpdate' -or
     $iosAi -notmatch 'https://generativelanguage\.googleapis\.com' -or
     $iosApp -notmatch 'SecureField' -or $iosAgent -notmatch 'askAI') {
     throw "iOS BYOK AI client or Keychain storage is incomplete"
+}
+
+$androidCall = Get-Content -Raw (Join-Path $PSScriptRoot "Android\src\main\java\com\ussdapp\relay\RelayCallEngine.kt")
+$androidPins = Get-Content -Raw (Join-Path $PSScriptRoot "Android\src\main\java\com\ussdapp\relay\PeerKeyPins.kt")
+$androidVideo = Get-Content -Raw (Join-Path $PSScriptRoot "Android\src\main\java\com\ussdapp\relay\RelayVideoCamera.kt")
+$androidCallScreen = Get-Content -Raw (Join-Path $PSScriptRoot "Android\app\src\main\java\com\ussdapp\mobile\CallActivity.kt")
+$androidService = Get-Content -Raw (Join-Path $PSScriptRoot "Android\app\src\main\java\com\ussdapp\mobile\RelayService.kt")
+if ($androidCall -match "(^|[^E])CHAT\|" -or $androidCall -match "ECHAT") {
+    throw "Plaintext chat path is present in the call engine"
+}
+if ($androidPins -notmatch '"trusted_peers"' -or
+    $androidPins -notmatch "fun observe" -or
+    $androidPins -notmatch "fun forget" -or
+    $androidPins -notmatch "Verdict\.(FIRST_SEEN|KNOWN|CHANGED)" -or
+    $androidSession -notmatch "pins\.observe" -or
+    $androidSession -notmatch "pins\.isBlocked" -or
+    $androidCall -notmatch "pins\.observe" -or
+    $androidSession -match "blockedPeers") {
+    throw "One shared identity pin store must gate both chat and calls"
+}
+if ($androidCall -notmatch 'INVITE\|' -or $androidCall -notmatch 'ACCEPT\|' -or
+    $androidCall -notmatch 'CONFIRM\|' -or $androidCall -notmatch 'BYE\|' -or
+    $androidCall -notmatch 'REJECT\|' -or $androidCall -notmatch 'BUSY\|' -or
+    $androidCall -notmatch 'DTMF\|' -or $androidCall -notmatch 'VIDSWITCH\|' -or
+    $androidCall -notmatch 'mtoken=' -or
+    $androidCall -notmatch 'sendRelayMedia' -or
+    $androidCall -notmatch 'PKT_VIDEO: Byte = 2' -or
+    $androidCall -notmatch 'VIDEO_CHUNK = 1200' -or
+    $androidCall -notmatch 'MAX_VIDEO_CHUNKS = 128' -or
+    $androidCall -notmatch '0x7FFF' -or
+    $androidCall -notmatch 'shl 16') {
+    throw "Android 700-number call wire format or video chunking is incomplete"
+}
+if ($androidVideo -notmatch 'TARGET_WIDTH = 320' -or $androidVideo -notmatch 'TARGET_HEIGHT = 240' -or
+    $androidVideo -notmatch 'JPEG_QUALITY = 55' -or $androidVideo -notmatch 'MIN_FRAME_MS' -or
+    $androidVideo -notmatch 'YuvImage' -or $androidVideo -notmatch 'CAMERA_FACING_FRONT') {
+    throw "Android camera must mirror the desktop MJPEG sender shape"
+}
+if ($manifest -notmatch 'FOREGROUND_SERVICE' -or
+    $manifest -notmatch 'FOREGROUND_SERVICE_SPECIAL_USE' -or
+    $manifest -notmatch 'FOREGROUND_SERVICE_MICROPHONE' -or
+    $manifest -notmatch 'USE_FULL_SCREEN_INTENT' -or
+    $manifest -notmatch 'foregroundServiceType="specialUse\|microphone"' -or
+    $manifest -notmatch 'PROPERTY_SPECIAL_USE_FGS_SUBTYPE' -or
+    $manifest -notmatch 'android:showWhenLocked="true"' -or
+    $manifest -notmatch 'android:turnScreenOn="true"' -or
+    $manifest -notmatch 'CallActionReceiver' -or
+    $androidService -notmatch 'setFullScreenIntent' -or
+    $androidService -notmatch 'FOREGROUND_SERVICE_TYPE_MICROPHONE' -or
+    $androidService -notmatch 'ACTION_STOP' -or
+    $androidCallScreen -notmatch 'setShowWhenLocked') {
+    throw "Background incoming calls or full-screen call surface is incomplete"
+}
+if ($androidActivity -notmatch 'Forget pin' -or
+    $androidActivity -notmatch 'PeerKeyPins' -or
+    $androidActivity -notmatch 'RelayService\.start' -or
+    $androidCallScreen -notmatch 'RelayVideoCamera' -or
+    $androidCallScreen -notmatch 'startRelayCamera' -or
+    $androidCallScreen -notmatch 'setVideoEnabled') {
+    throw "Android call UI does not expose pin recovery, video or background ringing"
 }
 
 Write-Output "MOBILE CONTRACT VALIDATION: PASS"

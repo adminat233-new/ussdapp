@@ -93,6 +93,12 @@ MainShell -> Dialer | Contacts | Video Call | SMS | SIM | USSD | Apps | Agent
 - Direct WebRTC in the Flutter source is **Flutter-to-Flutter only**. There is
   no common call signalling with the Windows 700-number stack or the iOS
   LiveKit stack, so cross-client media is not claimed.
+- The **native Android app** (the Kotlin source in `Android/`, separate from the
+  Flutter tree) does speak the Windows 700-number call protocol: signed
+  INVITE/ACCEPT, RFC 3526 DH per call, and relay-carried AES-CTR audio and
+  MJPEG video in the desktop chunk format. It is relay-only (no UDP/STUN), and
+  background ringing is a foreground service - best-effort while the process
+  lives, not a push wake-up.
 - DERP is experimental; the post-quantum KEM is a placeholder.
 - "Penetration impossible" is not claimed. The build contains specific,
   reviewable controls, not an absolute guarantee.

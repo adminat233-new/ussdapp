@@ -856,7 +856,7 @@
         </div>
         <div class="feature-grid">
           <article class="feature-card"><span class="feature-tag">Windows · modem</span><h3>USSD and GSM workflows</h3><p>Manage supported USB modem sessions, USSD operations, SMS and network information from Windows. Carrier, modem firmware, SIM, and network availability affect results.</p></article>
-          <article class="feature-card"><span class="feature-tag">Three clients · relay</span><h3>Sealed text messaging</h3><p>Send sealed text through a configured relay to a compatible app identity. App-number voice calls use the same relay with a per-call end-to-end key; LiveKit room calls, video and group calls use their own services and are not app-level end-to-end encrypted. No public relay or calling service is bundled.</p></article>
+          <article class="feature-card"><span class="feature-tag">Three clients · relay</span><h3>Sealed text messaging</h3><p>Send sealed text through a configured relay to a compatible app identity. App-number voice and video calls use the same relay with a per-call end-to-end key; LiveKit room calls and group calls use their own services and are not app-level end-to-end encrypted. No public relay or calling service is bundled.</p></article>
           <article class="feature-card"><span class="feature-tag">Three clients · calling service</span><h3>Voice, video and group calls</h3><p>Call other app users through a configured relay (app numbers) or a calling service (LiveKit rooms). Calls are not available merely by installing the app; relay routing and calling infrastructure must be deployed.</p></article>
           <article class="feature-card"><span class="feature-tag">Opt in · tracker service</span><h3>Device tracking</h3><p>Pair your own devices, check status, and share a single location only when you request it. Lost mode changes tracker status; it does not lock or remotely control a device.</p></article>
           <article class="feature-card"><span class="feature-tag">User-started · AI provider</span><h3>Assistant panel</h3><p>Ask questions and use local assistant commands when you choose. AI requests go to the configured provider. The assistant does not get remote shell or unrestricted device-control access.</p></article>
@@ -899,7 +899,7 @@
             <div class="explorer-details" aria-live="polite">
               <div class="detail-kicker" id="detail-platform">All platforms · Layer 02</div>
               <h3 id="detail-title">Communication</h3>
-              <p id="detail-copy">Use the configured relay for sealed text messaging and app-number voice calls. LiveKit room calls, video and file transfer need their corresponding service configuration; those are encrypted in transit, not app-level end-to-end encrypted.</p>
+              <p id="detail-copy">Use the configured relay for sealed text messaging and app-number voice and video calls. LiveKit room calls and file transfer need their corresponding service configuration; those are encrypted in transit, not app-level end-to-end encrypted.</p>
               <div class="platform-switch" aria-label="Choose platform">
                 <button type="button" data-platform="all" aria-pressed="true">All platforms</button>
                 <button type="button" data-platform="windows" aria-pressed="false">Windows</button>
@@ -926,7 +926,7 @@
         </div>
         <div class="architecture-grid">
           <div class="architecture-step"><strong>1. Install a matching build</strong><p>Use the complete Windows bundle and Android APK from the same release. Preview APKs are debug-signed; stable APKs are signed for distribution. iOS builds are not included in these downloads.</p></div>
-          <div class="architecture-step"><strong>2. Configure trusted services</strong><p>Connect compatible clients to a reachable relay and verify its identity. App-number voice calls use that relay; room calls also need the configured calling/media service; tracking and AI each require their own endpoint and credentials.</p></div>
+          <div class="architecture-step"><strong>2. Configure trusted services</strong><p>Connect compatible clients to a reachable relay and verify its identity. App-number voice and video calls use that relay; room calls also need the configured calling/media service; tracking and AI each require their own endpoint and credentials.</p></div>
           <div class="architecture-step"><strong>3. Pair and test deliberately</strong><p>Register each app identity, then test a message and call between devices on different networks. Grant location only for an intentional one-time share. Never publish or reuse pairing secrets.</p></div>
         </div>
       </section>
@@ -999,9 +999,9 @@
         communications: {
           title: "Communication",
           copy: {
-            all: "Use the configured relay for sealed text messaging and app-number voice calls; those calls use a per-call end-to-end key. LiveKit room calls, video, and file transfer use their own services and are encrypted in transit, not app-level end-to-end encrypted.",
+            all: "Use the configured relay for sealed text messaging and app-number voice and video calls; those calls use a per-call end-to-end key. LiveKit room calls and file transfer use their own services and are encrypted in transit, not app-level end-to-end encrypted.",
             windows: "The Windows client supports sealed relay text and app-number voice and video calls with a per-call end-to-end key. Its route depends on the configured relay; room calls depend on the calling service.",
-            android: "The Android client includes sealed relay text and native voice calls to app numbers, using the desktop app's signalling and per-call DH/AES-CTR media over the relay. Video to app numbers is not implemented; LiveKit room calls need service configuration.",
+            android: "The Android client includes sealed relay text plus native voice and video calls to app numbers, using the desktop app's signalling and per-call DH/AES-CTR media over the relay. Identity keys are pinned per number and a changed key is refused. Background ringing is best-effort while Android keeps the app process alive; it is not a push wake-up. LiveKit room calls need service configuration.",
             ios: "The iOS client includes relay messaging and a LiveKit-based calls screen. Those room calls are encrypted in transit; they are not app-level end-to-end encrypted."
           }
         },
