@@ -46,6 +46,16 @@ class UiTheme(context: Context) {
     val callAccent = context.getColor(R.color.ui_call_accent)
     val callDanger = context.getColor(R.color.ui_call_danger)
     val callOverlay = context.getColor(R.color.ui_call_overlay)
+    val indigo = context.getColor(R.color.ui_indigo)
+    val amber = context.getColor(R.color.ui_amber)
+    val amberSoft = context.getColor(R.color.ui_amber_soft)
+    val amberBorder = context.getColor(R.color.ui_amber_border)
+    val terminalBg = context.getColor(R.color.ui_terminal_bg)
+    val terminalSurface = context.getColor(R.color.ui_terminal_surface)
+    val terminalBorder = context.getColor(R.color.ui_terminal_border)
+    val terminalText = context.getColor(R.color.ui_terminal_text)
+    val terminalMuted = context.getColor(R.color.ui_terminal_muted)
+    val terminalLabel = context.getColor(R.color.ui_terminal_label)
 
     val bold: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
     val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -185,5 +195,65 @@ class UiTheme(context: Context) {
     /** Gives every plain child of [root] the shared vertical rhythm. */
     fun space(root: LinearLayout, topDp: Int, bottomDp: Int = 0) {
         root.setPadding(dp(20), dp(topDp), dp(20), dp(bottomDp))
+    }
+
+    /** The brand badge: blue to indigo, matching the web header. */
+    fun badge(radiusDp: Int = 12): GradientDrawable = GradientDrawable(
+        GradientDrawable.Orientation.LEFT_RIGHT,
+        intArrayOf(accent, indigo)
+    ).apply {
+        cornerRadius = dp(radiusDp).toFloat()
+    }
+
+    /** A compact bordered icon button (36 dp) for the top bar. */
+    fun iconButton(): RippleDrawable = RippleDrawable(
+        ColorStateList.valueOf(accentSoft),
+        card(12, surface),
+        null
+    )
+
+    /** A filter chip: brand-50 fill and brand ring when selected. */
+    fun chipBackground(selected: Boolean): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = dp(999).toFloat()
+        setColor(if (selected) accentSoft else surfaceAlt)
+        setStroke(dp(1), if (selected) accent else border)
+    }
+
+    /** Selected bottom-bar pill behind an icon. */
+    fun navPill(selected: Boolean): GradientDrawable = rounded(
+        if (selected) accentSoft else 0x00000000,
+        999
+    )
+
+    /** Initials avatar with a deterministic gradient seeded by the name. */
+    fun avatarBackground(seed: String): GradientDrawable {
+        val palette = arrayOf(
+            intArrayOf(0xFF2563EB.toInt(), 0xFF4F46E5.toInt()),
+            intArrayOf(0xFF0EA5E9.toInt(), 0xFF2563EB.toInt()),
+            intArrayOf(0xFF10B981.toInt(), 0xFF0D9488.toInt()),
+            intArrayOf(0xFFF59E0B.toInt(), 0xFFEA580C.toInt()),
+            intArrayOf(0xFF8B5CF6.toInt(), 0xFF6366F1.toInt())
+        )
+        val pair = palette[(seed.hashCode() and 0x7FFFFFFF) % palette.size]
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, pair).apply {
+            cornerRadius = dp(12).toFloat()
+        }
+    }
+
+    /** Dark messaging/terminal card that stays dark in both themes. */
+    fun darkCard(radiusDp: Int = 18): GradientDrawable = GradientDrawable().apply {
+        setColor(terminalSurface)
+        cornerRadius = dp(radiusDp).toFloat()
+        setStroke(dp(1), terminalBorder)
+    }
+
+    fun darkInput(): GradientDrawable = GradientDrawable().apply {
+        setColor(terminalBg)
+        cornerRadius = dp(12).toFloat()
+        setStroke(dp(1), terminalBorder)
+    }
+
+    fun mono(view: TextView) {
+        view.typeface = Typeface.MONOSPACE
     }
 }

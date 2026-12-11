@@ -1,20 +1,31 @@
 <resources>
-    <!-- Slate Pro: light theme. values-night/colors.xml carries the dark palette
-         for the same names, so code and styles resolve one token set. -->
-    <color name="ui_bg">#F4F6FB</color>
+    <!-- Slate / Brand palette from ussd_manager_pro_v4_0.html. values-night/colors.xml
+         defines exactly the same names so code, styles and drawables resolve one set. -->
+    <color name="ui_bg">#F8FAFC</color>
     <color name="ui_surface">#FFFFFF</color>
-    <color name="ui_surface_alt">#EDF1F8</color>
-    <color name="ui_border">#E1E7F0</color>
-    <color name="ui_text">#0C1524</color>
-    <color name="ui_muted">#5A6A84</color>
-    <color name="ui_faint">#8794A8</color>
-    <color name="ui_accent">#4F46E5</color>
-    <color name="ui_accent_soft">#ECEBFF</color>
+    <color name="ui_surface_alt">#F1F5F9</color>
+    <color name="ui_border">#E2E8F0</color>
+    <color name="ui_text">#0F172A</color>
+    <color name="ui_muted">#64748B</color>
+    <color name="ui_faint">#94A3B8</color>
+    <color name="ui_accent">#2563EB</color>
+    <color name="ui_accent_soft">#EFF6FF</color>
     <color name="ui_on_accent">#FFFFFF</color>
-    <color name="ui_success">#0E9F6E</color>
-    <color name="ui_danger">#D92D20</color>
-    <color name="ui_video_deep">#1E1B4B</color>
+    <color name="ui_success">#10B981</color>
+    <color name="ui_danger">#F43F5E</color>
+    <color name="ui_video_deep">#0B0F19</color>
     <color name="ui_scrim">#66000000</color>
+    <color name="ui_indigo">#4F46E5</color>
+    <color name="ui_amber">#D97706</color>
+    <color name="ui_amber_soft">#FFFBEB</color>
+    <color name="ui_amber_border">#FDE68A</color>
+    <!-- Dark messaging / terminal surfaces stay dark in both themes. -->
+    <color name="ui_terminal_bg">#0F172A</color>
+    <color name="ui_terminal_surface">#131C31</color>
+    <color name="ui_terminal_border">#1E293B</color>
+    <color name="ui_terminal_text">#34D399</color>
+    <color name="ui_terminal_muted">#94A3B8</color>
+    <color name="ui_terminal_label">#E2E8F0</color>
     <!-- In-call surface stays dark in both themes on purpose. -->
     <color name="ui_call_bg">#0B1020</color>
     <color name="ui_call_surface">#14203A</color>

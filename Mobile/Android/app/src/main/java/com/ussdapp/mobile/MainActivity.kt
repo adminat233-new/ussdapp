@@ -3,6 +3,7 @@ package com.ussdapp.mobile
 import android.Manifest
 import android.app.AlertDialog
 import android.app.Activity
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,6 +11,7 @@ import android.content.Context
 import android.os.Bundle
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
@@ -28,6 +30,8 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -65,7 +69,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private lateinit var aiPromptInput: EditText
     private lateinit var speakRepliesToggle: CheckBox
     private lateinit var responseView: TextView
+    private lateinit var agentTranscript: LinearLayout
+    private lateinit var agentScroll: ScrollView
     private lateinit var relayEventsView: TextView
+    private lateinit var relayEventsLog: ScrollView
+    private lateinit var smsStatusPill: TextView
     private lateinit var identityStore: MobileIdentityStore
     private lateinit var myNumberView: TextView
     private lateinit var myNumberStatus: TextView
@@ -99,9 +107,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private val mobileContacts = LinkedHashMap<String, String>()
     @Volatile private var relayConnectGeneration = 0
     private var speech: TextToSpeech? = null
+    private var dialTone: android.media.ToneGenerator? = null
     private var speechReady = false
     private var pendingSpeech: String? = null
     private lateinit var ui: UiTheme
+    private lateinit var navigationTitle: TextView
+    private lateinit var navigationSubtitle: TextView
+    private lateinit var statusDot: View
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -126,77 +138,95 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ui.bg)
         }
-        // The drawer is assigned after the page list exists; the app bar only
-        // needs a stable name to call.
-        var openDrawer: () -> Unit = {}
+        // Relay settings and the module sheet live further down; the top bar
+        // only needs stable names to call.
+        var openRelaySettings: () -> Unit = {}
+        var openMoreSheet: () -> Unit = {}
         val appBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ui.surface)
+        }
+        val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
-            setBackgroundColor(ui.bg)
+            setPadding(dp(16), dp(10), dp(12), dp(10))
         }
-        appBar.addView(Button(this).apply {
-            text = "\u2630"
-            isAllCaps = false
-            textSize = 18f
-            minWidth = 0
-            minimumWidth = 0
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(0, 0, 0, 0)
-            setTextColor(ui.muted)
-            background = ui.card(13)
-            stateListAnimator = null
-            contentDescription = "Open navigation"
-            setOnClickListener { openDrawer() }
-        }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { rightMargin = dp(12) })
-        val brand = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val badge = FrameLayout(this).apply { background = ui.badge(12) }
+        badge.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_radio)
+            setColorFilter(ui.onAccent)
+        }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        topRow.addView(badge, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val titleBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(8), 0)
         }
-        brand.addView(TextView(this).apply {
-            text = "\u25C9"
-            textSize = 19f
-            gravity = Gravity.CENTER
-            setTextColor(ui.onAccent)
-            background = ui.rounded(ui.accent, 13)
-        }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { rightMargin = dp(12) })
-        val brandTitle = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        brandTitle.addView(TextView(this).apply {
-            text = "USSD MANAGER"
+        titleBlock.addView(TextView(this).apply {
+            text = "USSD MANAGER PRO"
             ui.label(this)
+            textSize = 9f
         })
-        val navigationTitle = TextView(this).apply {
+        navigationTitle = TextView(this).apply {
             text = "Dialer"
-            textSize = 17f
+            textSize = 18f
             setTextColor(ui.text)
-            setTypeface(ui.medium)
+            setTypeface(ui.bold)
+            maxLines = 1
         }
-        brandTitle.addView(navigationTitle)
-        brandTitle.addView(TextView(this).apply {
-            text = "My number " + MobileIdentityStore.format(identityStore.number)
-            textSize = 11f
-            setTextColor(ui.faint)
+        titleBlock.addView(navigationTitle)
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+        statusDot = View(this).apply {
+            background = ui.circle(ui.danger)
+        }
+        statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+            rightMargin = dp(6)
         })
-        brand.addView(brandTitle)
-        appBar.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
-        appBar.addView(Button(this).apply {
-            text = "Call"
-            isAllCaps = false
-            textSize = 13f
-            minWidth = 0
-            minimumWidth = 0
-            setPadding(dp(16), dp(9), dp(16), dp(9))
-            ui.primary(this)
-            minHeight = dp(40)
-            minimumHeight = dp(40)
-            contentDescription = "Open calls, video, chat and file transfer"
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, CallActivity::class.java))
+        android.animation.ObjectAnimator.ofFloat(statusDot, "alpha", 1f, 0.35f).apply {
+            duration = 900
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            repeatMode = android.animation.ValueAnimator.REVERSE
+            start()
+        }
+        navigationSubtitle = TextView(this).apply {
+            text = "Cellular and internet calling"
+            textSize = 11f
+            setTextColor(ui.muted)
+            maxLines = 1
+        }
+        statusRow.addView(navigationSubtitle, LinearLayout.LayoutParams(0, -2, 1f))
+        titleBlock.addView(statusRow)
+        topRow.addView(titleBlock, LinearLayout.LayoutParams(0, -2, 1f))
+
+        fun topAction(iconRes: Int, description: String, onClick: () -> Unit): FrameLayout {
+            val box = FrameLayout(this).apply {
+                background = ui.iconButton()
+                isClickable = true
+                isFocusable = true
+                contentDescription = description
+                setOnClickListener { onClick() }
             }
-        }, LinearLayout.LayoutParams(-2, -2))
-        appRoot.addView(appBar, LinearLayout.LayoutParams(-1, dp(64)))
-        appRoot.addView(ui.divider(this))
+            box.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                setColorFilter(ui.muted)
+            }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            return box
+        }
+        topRow.addView(topAction(R.drawable.ic_zap, "Relay settings") {
+            openRelaySettings()
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(8) })
+        topRow.addView(topAction(R.drawable.ic_phone, "Open call centre") {
+            startActivity(Intent(this@MainActivity, CallActivity::class.java))
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(8) })
+        topRow.addView(topAction(R.drawable.ic_sliders, "More modules and privacy") {
+            openMoreSheet()
+        }, LinearLayout.LayoutParams(dp(36), dp(36)))
+        appBar.addView(topRow, LinearLayout.LayoutParams(-1, -2))
+        appBar.addView(ui.divider(this))
+        appRoot.addView(appBar, LinearLayout.LayoutParams(-1, -2))
 
         val dialerContent = createPageContent()
         val contactsContent = createPageContent()
@@ -216,16 +246,186 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         addPageHeading(agentContent, "Agent", "Your local and AI assistant.")
 
         var navigateToPage: (Int) -> Unit = {}
-        val agentPanel = addSectionCard(agentContent, "Agent workspace",
-            "Ask a question or run a local assistant command. Requests are sent only when you submit them; this assistant cannot control devices.")
+        val agentPanel = addSectionCard(agentContent, "Agent console",
+            "Run a local assistant command or ask the AI. Requests are sent only when you submit them; this assistant cannot control devices.")
+        val agentHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        agentHeaderRow.addView(TextView(this).apply {
+            text = "LOCAL COMMANDS + BYOK AI"
+            textSize = 9f
+            letterSpacing = 0.1f
+            typeface = ui.bold
+            setTextColor(ui.faint)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        agentHeaderRow.addView(TextView(this).apply {
+            text = if (ai.hasApiKey()) "AI READY" else "LOCAL ONLY"
+            textSize = 9f
+            typeface = ui.bold
+            setTextColor(if (ai.hasApiKey()) ui.success else ui.amber)
+            background = ui.chipBackground(false)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+        })
+        agentPanel.addView(agentHeaderRow)
+
+        var sendAgentCommand: (String) -> Unit = {}
+        val agentQuickScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val agentQuickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun agentChip(label: String) {
+            agentQuickRow.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = ui.medium
+                setTextColor(ui.text)
+                background = ui.chipBackground(false)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Send $label"
+                setOnClickListener { sendAgentCommand(label) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(7) })
+        }
+        agentChip("/agent help")
+        agentChip("Relay status")
+        agentChip("Open USSD")
+        agentChip("SIM details")
+        agentQuickScroll.addView(agentQuickRow)
+        agentPanel.addView(agentQuickScroll, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(10)
+        })
+
+        val transcriptScroll = ScrollView(this).apply {
+            background = ui.card(16)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            isFillViewport = true
+        }
+        agentTranscript = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        transcriptScroll.addView(agentTranscript, LinearLayout.LayoutParams(-1, -2))
+        agentPanel.addView(transcriptScroll, LinearLayout.LayoutParams(-1, dp(250)))
+        agentScroll = transcriptScroll
+
+        fun submitAgentCommand(value: String, echo: Boolean) {
+            val trimmed = value.trim()
+            if (trimmed.isEmpty()) return
+            if (echo) appendAgentBubble(trimmed, true)
+            when (trimmed) {
+                "Open USSD" -> {
+                    appendAgentBubble("Opening the USSD console. Carrier replies are not readable by this app.", false)
+                    navigateToPage(5)
+                    return
+                }
+                "SIM details" -> {
+                    appendAgentBubble("Opening SIM Manager. Only details Android exposes to apps are shown.", false)
+                    navigateToPage(4)
+                    return
+                }
+            }
+            val prompt = agent.aiPromptForText(trimmed)
+            if (prompt != null) askAi(prompt) else showReply(agent.handleText(trimmed))
+        }
+        sendAgentCommand = { value -> submitAgentCommand(value, true) }
+
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.card(999, ui.surfaceAlt)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        commandInput = EditText(this).apply {
+            hint = "Type /agent help or enter a command"
+            isSingleLine = true
+            background = null
+            setTextColor(ui.text)
+            setHintTextColor(ui.faint)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            textSize = 13f
+        }
+        composer.addView(commandInput, LinearLayout.LayoutParams(0, -2, 1f))
+        val micButton = FrameLayout(this).apply {
+            background = ui.rounded(ui.surface, 999)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Speak a command"
+            setOnClickListener { requestVoiceInput() }
+        }
+        micButton.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_mic)
+            setColorFilter(ui.muted)
+        }, FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER))
+        composer.addView(micButton, LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            rightMargin = dp(5)
+        })
+        val sendButton = FrameLayout(this).apply {
+            background = ui.rounded(ui.accent, 999)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Run command"
+            setOnClickListener {
+                submitAgentCommand(commandInput.text.toString(), true)
+                commandInput.text.clear()
+            }
+        }
+        sendButton.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_send)
+            setColorFilter(ui.onAccent)
+        }, FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER))
+        composer.addView(sendButton, LinearLayout.LayoutParams(dp(38), dp(38)))
+        agentPanel.addView(composer, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(10)
+        })
+
+        responseView = TextView(this).apply {
+            text = "Ready. Try /agent help."
+            visibility = View.GONE
+        }
+        agentPanel.addView(responseView)
+
+        val ttsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        val speakReplies = CheckBox(this).apply {
+            text = "Read replies aloud"
+            textSize = 12f
+            isChecked = preferences.getBoolean("speak_replies", false)
+            ui.checkbox(this)
+            setOnCheckedChangeListener { _, checked ->
+                preferences.edit().putBoolean("speak_replies", checked).apply()
+            }
+        }
+        speakRepliesToggle = speakReplies
+        ttsRow.addView(speakReplies, LinearLayout.LayoutParams(0, -2, 1f))
+        ttsRow.addView(TextView(this).apply {
+            text = "Speak last"
+            textSize = 12f
+            typeface = ui.bold
+            setTextColor(ui.accent)
+            background = ui.chipBackground(false)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            isClickable = true
+            contentDescription = "Speak the last response"
+            setOnClickListener { speak(responseView.text.toString()) }
+        })
+        agentPanel.addView(ttsRow)
+
+        val wakeNameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
         wakeNameInput = EditText(this).apply {
             hint = "Voice wake name"
             setText(agent.wakeName)
             isSingleLine = true
-        }
-        val wakeNameRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
         }
         wakeNameRow.addView(wakeNameInput, LinearLayout.LayoutParams(0, -2, 1f).apply {
             rightMargin = dp(8)
@@ -247,61 +447,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             }
         }, LinearLayout.LayoutParams(-2, -2))
         agentPanel.addView(wakeNameRow)
-
-        commandInput = EditText(this).apply {
-            hint = "Type /agent help or enter a local command"
-            isSingleLine = true
-        }
-        agentPanel.addView(commandInput)
-        val commandActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        commandActions.addView(Button(this).apply {
-            text = "Run command"
-            isAllCaps = false
-            primaryAction()
-            setOnClickListener {
-                val value = commandInput.text.toString()
-                val prompt = agent.aiPromptForText(value)
-                if (prompt != null) askAi(prompt) else showReply(agent.handleText(value))
-                commandInput.text.clear()
-            }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
-        commandActions.addView(Button(this).apply {
-            text = "Speak command"
-            isAllCaps = false
-            setOnClickListener { requestVoiceInput() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        agentPanel.addView(commandActions)
-        responseView = TextView(this).apply {
-            text = "Ready. Try /agent help."
-            textSize = 15f
-            setTextColor(ui.text)
-            setPadding(0, dp(10), 0, dp(8))
-            setTextIsSelectable(true)
-            background = GradientDrawable().apply {
-                setColor(ui.bg)
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), ui.border)
-            }
-        }
-        agentPanel.addView(responseView)
-        agentPanel.addView(Button(this).apply {
-            text = "Speak response"
-            isAllCaps = false
-            setOnClickListener { speak(responseView.text.toString()) }
-        })
-        val speakReplies = CheckBox(this).apply {
-            text = "Read AI responses aloud"
-            isChecked = preferences.getBoolean("speak_replies", false)
-            ui.checkbox(this)
-            setOnCheckedChangeListener { _, checked ->
-                preferences.edit().putBoolean("speak_replies", checked).apply()
-            }
-        }
-        speakRepliesToggle = speakReplies
-        agentPanel.addView(speakReplies)
         val providerPanel = addSectionCard(agentContent, "AI provider",
             "Use your own API key. It is stored on this device and sent only when you submit an AI prompt.")
         providerPanel.addView(TextView(this).apply {
@@ -369,72 +514,307 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             }
         })
 
-        val identityPanel = addSectionCard(smsContent, "My app number",
-            "This phone was issued the number below on first launch. It is the address a Windows contact messages or dials; share it. You do not have to invent a number or a token.")
-        myNumberView = TextView(this).apply {
-            text = MobileIdentityStore.format(identityStore.number)
-            textSize = 26f
-            setTextColor(ui.text)
-            setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
-            setTextIsSelectable(true)
-            setPadding(0, dp(2), 0, dp(8))
+        val smsHub = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.darkCard(20)
+            setPadding(dp(16), dp(16), dp(16), dp(14))
         }
-        identityPanel.addView(myNumberView)
-        val identityActions = LinearLayout(this).apply {
+        val smsHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        identityActions.addView(Button(this).apply {
-            text = "Copy number"
-            isAllCaps = false
-            setOnClickListener {
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("App number", identityStore.number))
-                Toast.makeText(this@MainActivity, "App number copied.", Toast.LENGTH_SHORT).show()
-            }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
-        identityActions.addView(Button(this).apply {
-            text = "Share number"
-            isAllCaps = false
-            setOnClickListener {
-                val share = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(
-                        Intent.EXTRA_TEXT,
-                        "My USSD Manager app number is " +
-                            MobileIdentityStore.format(identityStore.number) +
-                            " (" + identityStore.number + ")."
-                    )
-                }
-                try {
-                    startActivity(Intent.createChooser(share, "Share app number"))
-                } catch (_: ActivityNotFoundException) {
-                    Toast.makeText(this@MainActivity, "No app can share text.", Toast.LENGTH_SHORT).show()
-                }
-            }
+        smsHeader.addView(TextView(this).apply {
+            text = "SECURE MESSAGING"
+            textSize = 9f
+            letterSpacing = 0.12f
+            typeface = ui.bold
+            setTextColor(ui.terminalMuted)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        identityPanel.addView(identityActions)
-        myNumberStatus = TextView(this).apply {
-            text = "Stored on this device. A relay registration token was generated with it; the app fills that in for you."
-            textSize = 12f
-            setTextColor(ui.muted)
-            setPadding(0, dp(8), 0, dp(6))
+        smsStatusPill = TextView(this).apply {
+            text = if (RelayHub.connected) "ONLINE" else "OFFLINE"
+            textSize = 9f
+            typeface = ui.bold
+            setTextColor(if (RelayHub.connected) ui.success else ui.danger)
+            background = ui.rounded(ui.terminalBg, 999)
+            setPadding(dp(9), dp(3), dp(9), dp(3))
         }
-        identityPanel.addView(myNumberStatus)
-        identityPanel.addView(Button(this).apply {
-            text = "Get a different number"
-            isAllCaps = false
+        smsHeader.addView(smsStatusPill)
+        smsHub.addView(smsHeader)
+
+        myNumberView = TextView(this).apply {
+            text = MobileIdentityStore.format(identityStore.number)
+            textSize = 24f
+            setTextColor(ui.terminalLabel)
+            setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            setTextIsSelectable(true)
+            setPadding(0, dp(8), 0, dp(2))
+        }
+        smsHub.addView(myNumberView)
+        val smsNumberRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        smsNumberRow.addView(TextView(this).apply {
+            text = "This phone's app number"
+            textSize = 11f
+            setTextColor(ui.terminalMuted)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        fun smsIconText(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 11f
+            typeface = ui.bold
+            setTextColor(ui.terminalLabel)
+            background = ui.rounded(ui.terminalBg, 999)
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            isClickable = true
+            contentDescription = label
+            setOnClickListener { onClick() }
+        }
+        smsNumberRow.addView(smsIconText("Copy") {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("App number", identityStore.number))
+            Toast.makeText(this@MainActivity, "App number copied.", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) })
+        smsNumberRow.addView(smsIconText("Share") {
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "My USSD Manager app number is " +
+                        MobileIdentityStore.format(identityStore.number) +
+                        " (" + identityStore.number + ")."
+                )
+            }
+            try {
+                startActivity(Intent.createChooser(share, "Share app number"))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(this@MainActivity, "No app can share text.", Toast.LENGTH_SHORT).show()
+            }
+        })
+        smsHub.addView(smsNumberRow)
+        myNumberStatus = TextView(this).apply {
+            text = "Issued on first launch and stored on this device. The relay token was generated with it."
+            textSize = 10f
+            setTextColor(ui.terminalMuted)
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        smsHub.addView(myNumberStatus)
+        smsHub.addView(TextView(this).apply {
+            text = "NEW NUMBER"
+            textSize = 9f
+            typeface = ui.bold
+            letterSpacing = 0.1f
+            setTextColor(ui.terminalMuted)
+            setPadding(0, dp(8), 0, dp(2))
+            isClickable = true
             setOnClickListener { confirmRegenerateNumber() }
         })
 
-        val relayPanel = addSectionCard(smsContent, "Relay connection",
-            "Compatible with the Windows ECHATK format. The app contacts your relay only when you tap Connect. TLS certificate and hostname validation stay enabled.")
+        fun smsTier(title: String) {
+            smsHub.addView(View(this).apply {
+                setBackgroundColor(ui.terminalBorder)
+            }, LinearLayout.LayoutParams(-1, dp(1)).apply {
+                topMargin = dp(12)
+                bottomMargin = dp(8)
+            })
+            smsHub.addView(TextView(this).apply {
+                text = title
+                textSize = 9f
+                typeface = ui.bold
+                letterSpacing = 0.12f
+                setTextColor(ui.terminalMuted)
+            })
+        }
+        fun darkEdit(hintText: String, numeric: Boolean = false): EditText = EditText(this).apply {
+            hint = hintText
+            setHintTextColor(ui.terminalMuted)
+            setTextColor(ui.terminalLabel)
+            background = ui.darkInput()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 13f
+            isSingleLine = true
+            if (numeric) inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+
+        smsTier("PEERS")
+        val smsPeers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        smsHub.addView(smsPeers)
+        fun renderSmsPeers() {
+            smsPeers.removeAllViews()
+            if (mobileContacts.isEmpty()) {
+                smsPeers.addView(TextView(this).apply {
+                    text = "No saved peers yet. Save an app number on the Contacts page."
+                    textSize = 11f
+                    setTextColor(ui.terminalMuted)
+                    setPadding(0, dp(4), 0, dp(4))
+                })
+                return
+            }
+            mobileContacts.entries.take(8).forEach { entry ->
+                val peerRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(6), 0, dp(6))
+                    isClickable = true
+                    contentDescription = "Message ${entry.value}"
+                    setOnClickListener {
+                        recipientInput.setText(entry.key)
+                        Toast.makeText(this@MainActivity, "Recipient set to ${entry.value}.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                peerRow.addView(TextView(this).apply {
+                    text = entry.value.trim().take(2).uppercase().ifBlank { "#" }
+                    textSize = 11f
+                    typeface = ui.bold
+                    gravity = Gravity.CENTER
+                    setTextColor(ui.onAccent)
+                    background = ui.avatarBackground(entry.value)
+                }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(10) })
+                val peerText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                peerText.addView(TextView(this).apply {
+                    text = entry.value
+                    textSize = 12f
+                    typeface = ui.bold
+                    setTextColor(ui.terminalLabel)
+                })
+                peerText.addView(TextView(this).apply {
+                    text = entry.key
+                    textSize = 10f
+                    setTextColor(ui.terminalMuted)
+                    ui.mono(this)
+                })
+                peerRow.addView(peerText, LinearLayout.LayoutParams(0, -2, 1f))
+                peerRow.addView(TextView(this).apply {
+                    text = "MESSAGE"
+                    textSize = 9f
+                    typeface = ui.bold
+                    setTextColor(ui.success)
+                })
+                smsPeers.addView(peerRow)
+            }
+        }
+
+        smsTier("MESSAGES")
+        relayEventsView = TextView(this).apply {
+            text = "Secure chat is disconnected."
+            textSize = 11f
+            setTextColor(ui.terminalMuted)
+            ui.mono(this)
+            setTextIsSelectable(true)
+            background = ui.darkInput()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setLineSpacing(dp(3).toFloat(), 1f)
+        }
+        val relayEventsScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(relayEventsView, LinearLayout.LayoutParams(-1, -2))
+        }
+        smsHub.addView(relayEventsScroll, LinearLayout.LayoutParams(-1, dp(150)).apply {
+            topMargin = dp(6)
+        })
+        relayEventsLog = relayEventsScroll
+        recipientInput = EditText(this).apply {
+            hint = "Recipient app number"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+            setHintTextColor(ui.terminalMuted)
+            setTextColor(ui.terminalLabel)
+            background = ui.darkInput()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 12f
+            ui.mono(this)
+        }
+        smsHub.addView(recipientInput, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(8)
+        })
+        val smsComposer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
+        chatInput = EditText(this).apply {
+            hint = "Secure message"
+            minLines = 1
+            maxLines = 4
+            setHintTextColor(ui.terminalMuted)
+            setTextColor(ui.terminalLabel)
+            background = ui.darkInput()
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 13f
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        smsComposer.addView(chatInput, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            rightMargin = dp(8)
+        })
+        val smsSend = FrameLayout(this).apply {
+            background = ui.rounded(ui.indigo, 14)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Send encrypted message"
+            setOnClickListener { sendSecureMessage() }
+        }
+        smsSend.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_send)
+            setColorFilter(ui.onAccent)
+        }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        smsComposer.addView(smsSend, LinearLayout.LayoutParams(dp(46), dp(46)))
+        smsHub.addView(smsComposer, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(8)
+        })
+        smsHub.addView(TextView(this).apply {
+            text = "Send encrypted message"
+            textSize = 10f
+            setTextColor(ui.terminalMuted)
+            setPadding(0, dp(6), 0, 0)
+        })
+
+        smsTier("RELAY")
+        smsHub.addView(TextView(this).apply {
+            text = "TLS-validated relay, compatible with the Windows ECHATK format. Nothing connects until you tap Connect."
+            textSize = 11f
+            setTextColor(ui.terminalMuted)
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        val smsRelayActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        smsRelayActions.addView(Button(this).apply {
+            text = "Connect to relay (TLS)"
+            isAllCaps = false
+            primaryAction()
+            setOnClickListener { connectRelay() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        smsRelayActions.addView(Button(this).apply {
+            text = "Configure"
+            isAllCaps = false
+            setOnClickListener { openRelaySettings() }
+        }, LinearLayout.LayoutParams(-2, -2))
+        smsHub.addView(smsRelayActions)
+        smsContent.addView(smsHub, LinearLayout.LayoutParams(-1, -2))
+
+        val relayFields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        relayFields.addView(TextView(this).apply {
+            text = "Relay connection"
+            textSize = 16f
+            setTextColor(ui.text)
+            typeface = ui.bold
+        })
+        relayFields.addView(TextView(this).apply {
+            text = "Compatible with the Windows ECHATK format. The app contacts your relay only when you tap Connect. TLS certificate and hostname validation stay enabled."
+            textSize = 12f
+            setTextColor(ui.muted)
+            setPadding(0, dp(4), 0, dp(10))
+        })
         relayHostInput = EditText(this).apply {
             hint = "Relay hostname or IP"
             isSingleLine = true
             setText(identityStore.relayHost)
         }
-        relayPanel.addView(relayHostInput)
+        relayFields.addView(relayHostInput, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
         relayPortInput = EditText(this).apply {
             hint = "Relay TCP port"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
@@ -442,14 +822,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             if (identityStore.relayPort in 1..65535)
                 setText(identityStore.relayPort.toString())
         }
-        relayPanel.addView(relayPortInput)
+        relayFields.addView(relayPortInput, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
         relayNumberInput = EditText(this).apply {
             hint = "Your app number"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             isSingleLine = true
             setText(identityStore.number)
         }
-        relayPanel.addView(relayNumberInput)
+        relayFields.addView(relayNumberInput, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
         relayTokenInput = EditText(this).apply {
             hint = "Relay registration token (generated)"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
@@ -457,43 +841,50 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             isSingleLine = true
             setText(identityStore.token)
         }
-        relayPanel.addView(relayTokenInput)
-        relayPanel.addView(TextView(this).apply {
+        relayFields.addView(relayTokenInput, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
+        relayFields.addView(TextView(this).apply {
             text = "The number and token above were issued to this phone. Leave them as they are unless the relay says the number is already taken."
             textSize = 12f
             setTextColor(ui.muted)
-            setPadding(0, dp(2), 0, dp(4))
+            setPadding(0, dp(2), 0, dp(8))
         })
-        relayPanel.addView(Button(this).apply {
+        relayFields.addView(Button(this).apply {
             text = "Connect to relay (TLS)"
             isAllCaps = false
             primaryAction()
             setOnClickListener { connectRelay() }
-        })
-        recipientInput = EditText(this).apply {
-            hint = "Recipient app number"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            isSingleLine = true
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        fun showRelaySettings() {
+            val dialog = Dialog(this)
+            val scroller = ScrollView(this)
+            val panel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ui.card(20)
+                setPadding(dp(18), dp(16), dp(18), dp(16))
+            }
+            if (relayFields.parent is android.view.ViewGroup) {
+                (relayFields.parent as android.view.ViewGroup).removeView(relayFields)
+            }
+            panel.addView(relayFields, LinearLayout.LayoutParams(-1, -2))
+            scroller.addView(panel, LinearLayout.LayoutParams(-1, -2))
+            dialog.setContentView(scroller)
+            dialog.window?.apply {
+                setBackgroundDrawable(ColorDrawable(0x00000000))
+                setLayout(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                setGravity(Gravity.BOTTOM)
+                setDimAmount(0.45f)
+            }
+            dialog.show()
         }
-        relayPanel.addView(recipientInput)
-        chatInput = EditText(this).apply {
-            hint = "Secure message"
-            minLines = 2
-            maxLines = 4
-        }
-        relayPanel.addView(chatInput)
-        relayPanel.addView(Button(this).apply {
-            text = "Send encrypted message"
-            isAllCaps = false
-            primaryAction()
-            setOnClickListener { sendSecureMessage() }
-        })
-        relayEventsView = TextView(this).apply {
-            text = "Secure chat is disconnected."
-            setPadding(0, 8, 0, 12)
-            setTextIsSelectable(true)
-        }
-        relayPanel.addView(relayEventsView)
+        openRelaySettings = { showRelaySettings() }
+
+        renderSmsPeers()
         if (RelayHub.connected) {
             appendRelayEvent(
                 "Already connected as #${RelayHub.number}. Incoming app-number calls can ring while this screen is closed."
@@ -636,37 +1027,226 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             setTextColor(ui.muted)
             setPadding(0, dp(12), 0, 0)
         })
-        val dialPanel = addSectionCard(dialerContent, "Calling",
-            "Type a 700 app number to place an encrypted call over the relay, or type a carrier number and hand it to the system dialer.")
+        val dialPanel = addSectionCard(dialerContent, "Dialer",
+            "Tap the keypad or type a number. Cellular hands it to the system dialer; VoIP / Relay places an encrypted 700 app-number call over the relay.")
+        var voipTransport = false
+        var renderTransport: () -> Unit = {}
+        lateinit var dialStatus: TextView
+        lateinit var videoToggle: CheckBox
+        val transportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = ui.rounded(ui.surfaceAlt, 12)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val cellularPill = TextView(this).apply {
+            text = "Cellular"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = ui.bold
+            setPadding(0, dp(8), 0, dp(8))
+            isClickable = true
+            contentDescription = "Use the phone's cellular dialer"
+            setOnClickListener {
+                voipTransport = false
+                dialStatus.text = "Cellular selected. CALL opens the system dialer for review."
+                renderTransport()
+            }
+        }
+        val voipPill = TextView(this).apply {
+            text = "VoIP / Relay"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = ui.bold
+            setPadding(0, dp(8), 0, dp(8))
+            isClickable = true
+            contentDescription = "Use the encrypted relay for a 700 app-number call"
+            setOnClickListener {
+                voipTransport = true
+                dialStatus.text = "VoIP / Relay selected. CALL needs a connected relay."
+                renderTransport()
+            }
+        }
+        fun renderTransportState() {
+            cellularPill.background = if (!voipTransport) ui.rounded(ui.surface, 9) else null
+            cellularPill.setTextColor(if (!voipTransport) ui.accent else ui.muted)
+            voipPill.background = if (voipTransport) ui.rounded(ui.surface, 9) else null
+            voipPill.setTextColor(if (voipTransport) ui.accent else ui.muted)
+            videoToggle.visibility = if (voipTransport) View.VISIBLE else View.GONE
+        }
+        renderTransport = { renderTransportState() }
+        transportRow.addView(cellularPill, LinearLayout.LayoutParams(0, -2, 1f))
+        transportRow.addView(voipPill, LinearLayout.LayoutParams(0, -2, 1f))
+        dialPanel.addView(transportRow)
+
+        val dialDisplayRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(8))
+        }
         val dialInput = EditText(this).apply {
-            hint = "700 123 4567 or +234 801 234 5678"
+            hint = "700 123 4567"
             inputType = android.text.InputType.TYPE_CLASS_PHONE
             isSingleLine = true
+            textSize = 20f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(ui.text)
         }
-        dialPanel.addView(dialInput)
-        val dialStatus = TextView(this).apply {
-            text = "Nothing has been dialled."
+        dialDisplayRow.addView(dialInput, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            rightMargin = dp(8)
+        })
+        val backspace = FrameLayout(this).apply {
+            background = ui.iconButton()
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Delete the last digit"
+            setOnClickListener {
+                val text = dialInput.text.toString()
+                if (text.isNotEmpty()) {
+                    dialInput.setText(text.dropLast(1))
+                    dialInput.setSelection(dialInput.text.length)
+                }
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+        }
+        backspace.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_backspace)
+            setColorFilter(ui.muted)
+        }, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        dialDisplayRow.addView(backspace, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            rightMargin = dp(8)
+        })
+        val clearButton = FrameLayout(this).apply {
+            background = ui.iconButton()
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Clear the number"
+            setOnClickListener {
+                dialInput.setText("")
+                it.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+        }
+        clearButton.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_close)
+            setColorFilter(ui.muted)
+        }, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+        dialDisplayRow.addView(clearButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+        dialPanel.addView(dialDisplayRow)
+
+        fun appendDial(digit: String) {
+            val start = dialInput.selectionStart.coerceAtLeast(0)
+            dialInput.text.insert(start, digit)
+            dialInput.setSelection(start + digit.length)
+        }
+        try {
+            dialTone = android.media.ToneGenerator(android.media.AudioManager.STREAM_DTMF, 55)
+        } catch (_: Exception) {
+            dialTone = null
+        }
+        fun keypadKey(digit: String, letters: String): LinearLayout {
+            val key = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = ui.secondaryBackground()
+                isClickable = true
+                isFocusable = true
+                contentDescription = if (letters.isEmpty()) digit else "$digit $letters"
+                setOnClickListener {
+                    appendDial(digit)
+                    performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    val tone = if (digit == "*") android.media.ToneGenerator.TONE_DTMF_S
+                        else if (digit == "#") android.media.ToneGenerator.TONE_DTMF_P
+                        else android.media.ToneGenerator.TONE_DTMF_0 + digit.toInt()
+                    try {
+                        dialTone?.startTone(tone, 70)
+                    } catch (_: Exception) {
+                    }
+                }
+                setOnTouchListener { view, event ->
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN ->
+                            view.animate().scaleX(0.93f).scaleY(0.93f).setDuration(80).start()
+                        android.view.MotionEvent.ACTION_UP,
+                        android.view.MotionEvent.ACTION_CANCEL ->
+                            view.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    }
+                    false
+                }
+            }
+            key.addView(TextView(this).apply {
+                text = digit
+                textSize = 20f
+                setTextColor(ui.text)
+                typeface = ui.bold
+                gravity = Gravity.CENTER
+            })
+            if (letters.isNotEmpty()) {
+                key.addView(TextView(this).apply {
+                    text = letters
+                    textSize = 8f
+                    letterSpacing = 0.12f
+                    setTextColor(ui.faint)
+                    typeface = ui.medium
+                    gravity = Gravity.CENTER
+                })
+            }
+            return key
+        }
+        val keyRows = listOf(
+            listOf("1" to "", "2" to "ABC", "3" to "DEF"),
+            listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
+            listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
+            listOf("*" to "", "0" to "+", "#" to "")
+        )
+        keyRows.forEach { rowKeys ->
+            val keyRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            rowKeys.forEachIndexed { column, pair ->
+                keyRow.addView(keypadKey(pair.first, pair.second), LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                    leftMargin = if (column == 0) 0 else dp(5)
+                    rightMargin = if (column == 2) 0 else dp(5)
+                    bottomMargin = dp(5)
+                })
+            }
+            dialPanel.addView(keyRow, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        dialStatus = TextView(this).apply {
+            text = "Nothing has been dialled. Relay is " +
+                (if (RelayHub.connected) "online" else "offline") + "."
             textSize = 12f
             setTextColor(ui.muted)
             setPadding(0, dp(8), 0, dp(6))
         }
         dialPanel.addView(dialStatus)
-        val dialRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val videoToggle = CheckBox(this).apply {
+        videoToggle = CheckBox(this).apply {
             text = "Start with video (camera and microphone)"
             isChecked = false
             ui.checkbox(this)
             contentDescription = "Include this phone's camera when the app-number call connects"
         }
-        dialRow.addView(Button(this).apply {
-            text = "Call app number"
+        dialPanel.addView(videoToggle)
+        dialPanel.addView(Button(this).apply {
+            text = "Call"
             isAllCaps = false
             primaryAction()
-            contentDescription = "Place an encrypted call to a 700 app number"
+            contentDescription = "Place the call using the selected transport"
             setOnClickListener {
-                val digits = MobileIdentityStore.digits(dialInput.text.toString())
+                val raw = dialInput.text.toString().trim()
+                if (!voipTransport) {
+                    if (!raw.matches(Regex("^[+0-9()*#\\s-]{3,}$"))) {
+                        dialStatus.text = "Enter a phone number first. Nothing was opened."
+                        return@setOnClickListener
+                    }
+                    try {
+                        startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", raw, null)))
+                        dialStatus.text = "Review the number in your phone dialer. The call starts only when you tap Call there."
+                    } catch (error: ActivityNotFoundException) {
+                        dialStatus.text = "No system dialer is available: ${error.message ?: "operation unavailable"}"
+                    }
+                    return@setOnClickListener
+                }
+                val digits = MobileIdentityStore.digits(raw)
                 if (digits.length !in 7..15) {
                     dialStatus.text = "Enter the other person's 700 app number."
                     return@setOnClickListener
@@ -690,35 +1270,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                     putExtra("relay_video", videoToggle.isChecked)
                 })
             }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
-        dialRow.addView(Button(this).apply {
-            text = "System dialer"
-            isAllCaps = false
-            contentDescription = "Hand a carrier number to the phone dialer for review"
-            setOnClickListener {
-                val number = dialInput.text.toString().trim()
-                if (!number.matches(Regex("^[+0-9()*#\\s-]{3,}$"))) {
-                    dialStatus.text = "Enter a phone number first. Nothing was opened."
-                    return@setOnClickListener
-                }
-                try {
-                    startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
-                    dialStatus.text = "Review the number in your phone dialer. The call starts only when you tap Call there."
-                } catch (error: ActivityNotFoundException) {
-                    dialStatus.text = "No system dialer is available: ${error.message ?: "operation unavailable"}"
-                }
-            }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        dialPanel.addView(dialRow)
-        dialPanel.addView(videoToggle)
+        }, LinearLayout.LayoutParams(-1, -2))
         dialPanel.addView(TextView(this).apply {
             text = "Your app number is " + MobileIdentityStore.format(identityStore.number) +
                 ". The other side needs USSD Manager Pro running and connected to the same relay. Voice is relayed " +
                 "in 20 ms encrypted frames; video is 320x240 MJPEG in the desktop app's chunk format, also relayed and encrypted."
             textSize = 12f
             setTextColor(ui.muted)
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         })
+        renderTransport()
 
         val pinPanel = addSectionCard(dialerContent, "Peer identity pins",
             "A first identity key seen for a 700 number is pinned and announced. If that number later answers with a different key, calls and messages are refused until you forget the old pin here.")
@@ -808,57 +1369,203 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             setPadding(0, dp(12), 0, 0)
         })
 
-        val contactPanel = addSectionCard(contactsContent, "Your app contacts",
-            "Save app numbers locally and tap one to address a secure message. This does not read your phone contacts.")
-        val contactNameInput = EditText(this).apply {
-            hint = "Contact name"
-            isSingleLine = true
+        val contactPanel = addSectionCard(contactsContent, "Contacts",
+            "App numbers saved on this device. Phone and SIM contacts are not read — this build has no contacts permission.")
+        val favorites = (preferences.getStringSet("favorite_contacts", emptySet()) ?: emptySet()).toMutableSet()
+        var contactFilter = 0
+        var renderContactsRef: () -> Unit = {}
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(6))
         }
-        contactPanel.addView(contactNameInput)
-        val contactNumberInput = EditText(this).apply {
-            hint = "App number"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            isSingleLine = true
+        val filterLabels = listOf("All", "Favorites", "Device", "SIM")
+        val filterViews = mutableListOf<TextView>()
+        fun paintFilters() {
+            filterViews.forEachIndexed { index, chip ->
+                val active = index == contactFilter
+                chip.background = ui.chipBackground(active)
+                chip.setTextColor(if (active) ui.accent else ui.muted)
+            }
         }
-        contactPanel.addView(contactNumberInput)
+        filterLabels.forEachIndexed { index, label ->
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = ui.medium
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Filter contacts by $label"
+                setOnClickListener {
+                    contactFilter = index
+                    paintFilters()
+                    renderContactsRef()
+                }
+            }
+            filterViews.add(chip)
+            filterRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(7) })
+        }
+        contactPanel.addView(filterRow)
+
+        val contactsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        contactPanel.addView(contactsList)
         val contactsStatus = TextView(this).apply {
             text = mobileContactsLoadError
                 ?: if (mobileContacts.isEmpty()) "No app contacts saved yet." else ""
             textSize = 12f
             setTextColor(ui.muted)
-            setPadding(0, dp(8), 0, dp(6))
+            setPadding(0, dp(6), 0, dp(4))
         }
         contactPanel.addView(contactsStatus)
-        val contactsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        contactPanel.addView(contactsList)
+
+        fun openRelayCall(number: String, video: Boolean) {
+            if (!RelayHub.connected || RelayHub.engine == null) {
+                dialInput.setText(number)
+                navigateToPage(0)
+                Toast.makeText(
+                    this@MainActivity,
+                    "Connect the relay on SMS first. The number was copied to the dialer.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            startActivity(Intent(this@MainActivity, CallActivity::class.java).apply {
+                putExtra("relay_dial", MobileIdentityStore.digits(number))
+                putExtra("relay_video", video)
+            })
+        }
+        fun contactAction(iconRes: Int, description: String, tint: Int, onClick: () -> Unit): FrameLayout {
+            val box = FrameLayout(this).apply {
+                background = ui.rounded(ui.surface, 999)
+                isClickable = true
+                isFocusable = true
+                contentDescription = description
+                setOnClickListener { onClick() }
+            }
+            box.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                setColorFilter(tint)
+            }, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+            return box
+        }
         fun renderContacts() {
             contactsList.removeAllViews()
-            mobileContacts.forEach { (number, name) ->
+            paintFilters()
+            if (contactFilter == 3) {
+                contactsList.addView(TextView(this).apply {
+                    text = "SIM contacts are not read by this build. Android would require the contacts permission and a SIM-contacts query, which this app does not request."
+                    textSize = 12f
+                    setTextColor(ui.muted)
+                    setPadding(0, dp(8), 0, dp(8))
+                })
+                return
+            }
+            val entries = mobileContacts.entries.filter { entry ->
+                when (contactFilter) {
+                    1 -> favorites.contains(entry.key)
+                    else -> true
+                }
+            }
+            if (entries.isEmpty()) {
+                contactsList.addView(TextView(this).apply {
+                    text = if (contactFilter == 1) "No favourites yet. Tap the star on a contact." else "No app contacts saved yet."
+                    textSize = 12f
+                    setTextColor(ui.muted)
+                    setPadding(0, dp(8), 0, dp(8))
+                })
+                return
+            }
+            entries.forEach { entry ->
+                val number = entry.key
+                val name = entry.value
+                val isFavorite = favorites.contains(number)
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                }
-                row.addView(Button(this).apply {
-                    text = "$name\n$number"
-                    isAllCaps = false
+                    background = ui.rounded(ui.surfaceAlt, 14)
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    isClickable = true
+                    contentDescription = "Message $name"
                     setOnClickListener {
                         recipientInput.setText(number)
-                        navigateToPage(2)
+                        navigateToPage(3)
                     }
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(Button(this).apply {
-                    text = "Remove"
-                    isAllCaps = false
-                    setOnClickListener {
-                        mobileContacts.remove(number)
-                        saveMobileContacts(preferences)
-                        renderContacts()
-                        contactsStatus.text = if (mobileContacts.isEmpty()) "No app contacts saved yet." else ""
-                    }
+                }
+                row.addView(TextView(this).apply {
+                    text = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                        .take(2).joinToString("") { it.take(1).uppercase() }
+                        .ifBlank { "#" }
+                    textSize = 13f
+                    setTextColor(ui.onAccent)
+                    typeface = ui.bold
+                    gravity = Gravity.CENTER
+                    background = ui.avatarBackground(name)
+                }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
+                val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                textColumn.addView(TextView(this).apply {
+                    text = name
+                    textSize = 14f
+                    setTextColor(ui.text)
+                    typeface = ui.bold
                 })
-                contactsList.addView(row)
+                textColumn.addView(TextView(this).apply {
+                    text = MobileIdentityStore.format(number)
+                    textSize = 11f
+                    setTextColor(ui.muted)
+                    ui.mono(this)
+                })
+                row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(contactAction(
+                    R.drawable.ic_star,
+                    if (isFavorite) "Remove favourite" else "Mark favourite",
+                    if (isFavorite) ui.amber else ui.faint
+                ) {
+                    if (isFavorite) favorites.remove(number) else favorites.add(number)
+                    preferences.edit().putStringSet("favorite_contacts", favorites).apply()
+                    renderContacts()
+                }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(4) })
+                row.addView(contactAction(R.drawable.ic_phone, "Call $name", ui.success) {
+                    openRelayCall(number, false)
+                }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(4) })
+                row.addView(contactAction(R.drawable.ic_chat, "Message $name", ui.accent) {
+                    recipientInput.setText(number)
+                    navigateToPage(3)
+                }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { rightMargin = dp(4) })
+                row.addView(contactAction(R.drawable.ic_close, "Remove $name", ui.faint) {
+                    mobileContacts.remove(number)
+                    favorites.remove(number)
+                    preferences.edit().putStringSet("favorite_contacts", favorites).apply()
+                    saveMobileContacts(preferences)
+                    renderContacts()
+                    contactsStatus.text = if (mobileContacts.isEmpty()) "No app contacts saved yet." else ""
+                }, LinearLayout.LayoutParams(dp(30), dp(30)))
+                contactsList.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
             }
         }
+        renderContactsRef = { renderContacts() }
+        contactPanel.addView(TextView(this).apply {
+            text = "ADD A CONTACT"
+            textSize = 10f
+            letterSpacing = 0.1f
+            typeface = ui.bold
+            setTextColor(ui.faint)
+            setPadding(0, dp(10), 0, dp(6))
+        })
+        val contactNameInput = EditText(this).apply {
+            hint = "Contact name"
+            isSingleLine = true
+        }
+        contactPanel.addView(contactNameInput, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
+        val contactNumberInput = EditText(this).apply {
+            hint = "700 app number"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+        }
+        contactPanel.addView(contactNumberInput, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
         contactPanel.addView(Button(this).apply {
             text = "Save contact"
             isAllCaps = false
@@ -877,40 +1584,181 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 contactsStatus.text = ""
                 renderContacts()
             }
-        })
+        }, LinearLayout.LayoutParams(-1, -2))
         renderContacts()
 
-        val ussdPanel = addSectionCard(ussdContent, "Open a carrier code",
-            "USSD support depends on your phone, SIM, carrier, and dialer. The code is not sent by this app: review it and tap Call in the system dialer.")
-        val ussdInput = EditText(this).apply {
+        val ussdPanel = addSectionCard(ussdContent, "USSD console",
+            "Carrier USSD is handed to the system dialer for you to review. Android does not return the carrier's reply to this app, so the terminal records what this app actually did — not a balance or registration result.")
+        lateinit var ussdStatus: TextView
+        lateinit var ussdInput: EditText
+        lateinit var ussdTerminal: TextView
+        fun executeUssd(code: String) {
+            if (!code.matches(Regex("\\*[0-9*#]+#")) && !code.matches(Regex("[0-9]{2,6}"))) {
+                ussdStatus.text = "Enter a code such as *124#. Nothing was opened."
+                return
+            }
+            try {
+                startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", code, null)))
+                ussdStatus.text = "Review $code in your phone dialer. It runs only if you tap Call there."
+                ussdTerminal.text = "> Handing $code to the system dialer\n" +
+                    "> Waiting for you to confirm in the dialer\n\n" +
+                    "No carrier response is captured: Android does not expose USSD output to ordinary apps.\n" +
+                    "Copy the reply from the dialer after you submit the code if you need it."
+            } catch (error: ActivityNotFoundException) {
+                ussdStatus.text = "No system dialer is available: ${error.message ?: "operation unavailable"}"
+                ussdTerminal.text = "> ERROR: no system dialer\n${error.message ?: "operation unavailable"}"
+            }
+        }
+        val quickScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        fun quickChip(label: String, code: String) {
+            quickRow.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(ui.text)
+                typeface = ui.medium
+                background = ui.chipBackground(false)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Run $code"
+                setOnClickListener {
+                    ussdInput.setText(code)
+                    executeUssd(code)
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        }
+        quickChip("Balance *124#", "*124#")
+        quickChip("Registration *404#", "*404#")
+        quickChip("Verify *400#", "*400#")
+        quickChip("Care 100", "100")
+        quickChip("IMEI *#06#", "*#06#")
+        quickScroll.addView(quickRow)
+        ussdPanel.addView(quickScroll)
+
+        val ussdTransportRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = ui.rounded(ui.surfaceAlt, 12)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        ussdTransportRow.addView(TextView(this).apply {
+            text = "System dialer"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = ui.bold
+            setTextColor(ui.accent)
+            background = ui.rounded(ui.surface, 9)
+            setPadding(0, dp(8), 0, dp(8))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        ussdTransportRow.addView(TextView(this).apply {
+            text = "MiFi Web API"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = ui.medium
+            setTextColor(ui.faint)
+            isClickable = true
+            setOnClickListener {
+                ussdStatus.text = "MiFi HTTP USSD is Windows-only in this build. The phone uses the system dialer."
+            }
+            setPadding(0, dp(8), 0, dp(8))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        ussdPanel.addView(ussdTransportRow, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(10)
+        })
+
+        val ussdInputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        ussdInput = EditText(this).apply {
             hint = "Example: *124#"
             isSingleLine = true
+            textSize = 16f
+            typeface = android.graphics.Typeface.MONOSPACE
         }
-        ussdPanel.addView(ussdInput)
-        val ussdStatus = TextView(this).apply {
+        ussdInputRow.addView(ussdInput, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            rightMargin = dp(8)
+        })
+        ussdInputRow.addView(Button(this).apply {
+            text = "Send"
+            isAllCaps = false
+            primaryAction()
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setOnClickListener { executeUssd(ussdInput.text.toString().trim()) }
+        }, LinearLayout.LayoutParams(-2, -2))
+        ussdPanel.addView(ussdInputRow)
+
+        ussdStatus = TextView(this).apply {
             text = "Nothing has been sent."
             textSize = 12f
             setTextColor(ui.muted)
             setPadding(0, dp(8), 0, dp(6))
         }
         ussdPanel.addView(ussdStatus)
-        ussdPanel.addView(Button(this).apply {
-            text = "Review in system dialer"
-            isAllCaps = false
-            primaryAction()
+
+        val terminalHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        terminalHeader.addView(TextView(this).apply {
+            text = "USSD RESPONSE"
+            textSize = 10f
+            letterSpacing = 0.1f
+            typeface = ui.bold
+            setTextColor(ui.accent)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val ussdCopy = TextView(this).apply {
+            text = "Copy"
+            textSize = 12f
+            typeface = ui.bold
+            setTextColor(ui.accent)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            isClickable = true
+            contentDescription = "Copy the terminal text"
             setOnClickListener {
-                val code = ussdInput.text.toString().trim()
-                if (!code.matches(Regex("\\*[0-9*#]+#"))) {
-                    ussdStatus.text = "Enter a code such as *124#. Nothing was opened."
-                    return@setOnClickListener
-                }
-                try {
-                    startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", code, null)))
-                    ussdStatus.text = "Review the code in your phone dialer. It will run only if you tap Call there."
-                } catch (error: ActivityNotFoundException) {
-                    ussdStatus.text = "No system dialer is available: ${error.message ?: "operation unavailable"}"
-                }
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("USSD terminal", ussdTerminal.text))
+                Toast.makeText(this@MainActivity, "Terminal copied.", Toast.LENGTH_SHORT).show()
             }
+        }
+        terminalHeader.addView(ussdCopy)
+        val ussdClear = TextView(this).apply {
+            text = "Clear"
+            textSize = 12f
+            typeface = ui.bold
+            setTextColor(ui.muted)
+            setPadding(dp(8), dp(4), 0, dp(4))
+            isClickable = true
+            contentDescription = "Clear the terminal"
+            setOnClickListener { ussdTerminal.text = "Terminal cleared." }
+        }
+        terminalHeader.addView(ussdClear)
+        ussdPanel.addView(terminalHeader)
+
+        val terminalCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.darkCard(14)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        ussdTerminal = TextView(this).apply {
+            text = "Ready. Enter a USSD code or tap a quick code above."
+            textSize = 12f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setTextColor(ui.terminalText)
+            ui.mono(this)
+            setTextIsSelectable(true)
+        }
+        terminalCard.addView(ussdTerminal)
+        ussdPanel.addView(terminalCard, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(4)
         })
 
         val pageTitles = listOf(
@@ -939,156 +1787,95 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
-        // Navigation mirrors the Windows shell: grouped COMMUNICATION /
-        // DEVICE TOOLS / ASSISTANT destinations in a drawer, with the current
-        // page named in the app bar. The bottom bar had five slots and hid
-        // Video Call, SIM Manager, Apps and Agent behind "More".
+        val pageSubtitles = listOf(
+            "Cellular and internet calling",
+            "Saved app contacts on this device",
+            "Voice and encrypted room invitations",
+            "Secure messages, peers and relay",
+            "Device and network details",
+            "Carrier quick codes via the system dialer",
+            "Companion bridges and utilities",
+            "Local commands and AI"
+        )
         var selectPage: (Int) -> Unit = {}
-        var closeDrawer: () -> Unit = {}
-        val drawerItems = mutableListOf<Pair<Int, TextView>>()
-        val drawerWidth = minOf(dp(312), (resources.displayMetrics.widthPixels * 0.82f).toInt())
-        val drawer = LinearLayout(this).apply {
+        val navSpecs = listOf(
+            Triple(0, "Dialer", R.drawable.ic_phone),
+            Triple(1, "Contacts", R.drawable.ic_contacts),
+            Triple(3, "SMS", R.drawable.ic_chat),
+            Triple(5, "USSD", R.drawable.ic_terminal)
+        )
+        val navPills = mutableListOf<View>()
+        val navIcons = mutableListOf<ImageView>()
+        val navLabels = mutableListOf<TextView>()
+        val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ui.surface)
-            setPadding(dp(20), dp(24), dp(20), dp(16))
-            visibility = View.GONE
         }
-        drawer.addView(TextView(this).apply {
-            text = "USSD MANAGER"
-            ui.label(this)
-        })
-        drawer.addView(TextView(this).apply {
-            text = "Communication, made simple"
-            textSize = 13f
-            setTextColor(ui.muted)
-            setPadding(0, dp(3), 0, dp(14))
-        })
-        drawer.addView(TextView(this).apply {
-            text = MobileIdentityStore.format(identityStore.number)
-            textSize = 15f
-            setTextColor(ui.text)
-            setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = ui.rounded(ui.accentSoft, 12)
-            setTextIsSelectable(true)
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        drawer.addView(TextView(this).apply {
-            text = "Share this so a Windows contact can message or call you."
-            textSize = 12f
-            setTextColor(ui.faint)
-            setPadding(dp(2), dp(8), dp(2), dp(2))
-        })
-        fun addDrawerSection(title: String) {
-            drawer.addView(TextView(this).apply {
-                text = title
-                textSize = 10f
-                setTextColor(ui.faint)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                letterSpacing = 0.12f
-                setPadding(dp(12), dp(16), dp(12), dp(6))
-            })
+        bottomBar.addView(ui.divider(this))
+        val navRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(2), dp(4), dp(2))
         }
-        fun addDrawerItem(index: Int, icon: String, label: String) {
-            val row = TextView(this).apply {
-                text = "$icon   $label"
-                textSize = 15f
-                setTextColor(ui.text)
-                setTypeface(ui.medium)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
+        fun addNavItem(label: String, iconRes: Int, onClick: () -> Unit) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(0, dp(5), 0, dp(3))
                 isClickable = true
                 isFocusable = true
-                contentDescription = "Open $label"
-                setOnClickListener {
-                    selectPage(index)
-                    closeDrawer()
+                contentDescription = label
+                setOnClickListener { onClick() }
+            }
+            val pill = View(this).apply { background = ui.navPill(false) }
+            val holder = FrameLayout(this)
+            holder.addView(pill, FrameLayout.LayoutParams(dp(46), dp(26), Gravity.CENTER))
+            holder.addView(ImageView(this).apply {
+                setImageResource(iconRes)
+                setColorFilter(ui.muted)
+            }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            item.addView(holder, LinearLayout.LayoutParams(dp(54), dp(28)))
+            val text = TextView(this).apply {
+                this.text = label
+                textSize = 10f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setTextColor(ui.muted)
+                typeface = ui.medium
+                setPadding(0, dp(2), 0, 0)
+            }
+            item.addView(text)
+            navRow.addView(item, LinearLayout.LayoutParams(0, -2, 1f))
+            navPills.add(pill)
+            navIcons.add(holder.getChildAt(1) as ImageView)
+            navLabels.add(text)
+        }
+        navSpecs.forEach { spec ->
+            addNavItem(spec.second, spec.third) { selectPage(spec.first) }
+        }
+        addNavItem("More", R.drawable.ic_grid) { openMoreSheet() }
+        bottomBar.addView(navRow, LinearLayout.LayoutParams(-1, -2))
+        appRoot.addView(bottomBar, LinearLayout.LayoutParams(-1, -2))
+
+        fun paintNav(index: Int) {
+            val moreActive = index == 2 || index == 4 || index == 6 || index == 7
+            navPills.forEachIndexed { slot, pill ->
+                val active = if (slot < navSpecs.size) navSpecs[slot].first == index else moreActive
+                pill.background = ui.navPill(active)
+                navIcons[slot].setColorFilter(if (active) ui.accent else ui.muted)
+                navLabels[slot].apply {
+                    setTextColor(if (active) ui.accent else ui.muted)
+                    typeface = if (active) ui.bold else ui.medium
                 }
             }
-            drawerItems.add(index to row)
-            drawer.addView(row, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) })
-        }
-        addDrawerSection("COMMUNICATION")
-        addDrawerItem(0, "\uD83D\uDCDE", "Dialer")
-        addDrawerItem(1, "\uD83D\uDC65", "Contacts")
-        addDrawerItem(2, "\uD83D\uDCF9", "Video Call")
-        addDrawerItem(3, "\uD83D\uDCAC", "SMS")
-        addDrawerSection("DEVICE TOOLS")
-        addDrawerItem(4, "\uD83D\uDCF1", "SIM Manager")
-        addDrawerItem(5, "\uD83D\uDDA5", "USSD")
-        addDrawerItem(6, "\u22F9", "Apps")
-        addDrawerSection("ASSISTANT")
-        addDrawerItem(7, "\uD83E\uDD16", "Agent")
-        drawer.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
-        drawer.addView(Button(this).apply {
-            text = "Privacy & limits"
-            isAllCaps = false
-            textSize = 13f
-            ui.secondary(this)
-            minHeight = dp(44)
-            minimumHeight = dp(44)
-            stateListAnimator = null
-            setOnClickListener {
-                closeDrawer()
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Privacy & limits")
-                    .setMessage(
-                        "Relay connections, calls and tracking actions start only when you choose them. " +
-                            "Location is shared only after a one-time request and Android permission.\n\n" +
-                            "700-number calls are relay-carried: there is no direct UDP or STUN path, so " +
-                            "audio and video travel through the relay as ciphertext. Ringing in the " +
-                            "background is best-effort while the app process lives. Windows sends no " +
-                            "camera video without its Python helper. In-call CHAT is refused because it " +
-                            "is unsealed on the signalling line.\n\n" +
-                            "SIM telemetry through a modem, the WiFi mesh and the shared-folder transport " +
-                            "remain Windows-only."
-                    )
-                    .setPositiveButton("Close", null)
-                    .show()
-            }
-        })
-        drawer.addView(TextView(this).apply {
-            text = "v" + appVersionName() + " · Android"
-            textSize = 10f
-            setTextColor(ui.faint)
-            setPadding(dp(12), dp(6), dp(12), 0)
-        })
-
-        val scrim = View(this).apply {
-            setBackgroundColor(ui.scrim)
-            visibility = View.GONE
         }
 
-        scrim.setOnClickListener { closeDrawer() }
-        openDrawer = {
-            if (!drawerOpen) {
-                drawerOpen = true
-                drawer.visibility = View.VISIBLE
-                drawer.translationX = -drawerWidth.toFloat()
-                drawer.animate().translationX(0f).setDuration(200).start()
-                scrim.visibility = View.VISIBLE
-                scrim.alpha = 0f
-                scrim.animate().alpha(1f).setDuration(200).start()
-            }
+        fun refreshStatusDot() {
+            statusDot.background = ui.circle(if (RelayHub.connected) ui.success else ui.danger)
         }
-        closeDrawer = {
-            if (drawerOpen) {
-                drawerOpen = false
-                drawer.animate().translationX(-drawerWidth.toFloat()).setDuration(180)
-                    .withEndAction { drawer.visibility = View.GONE }.start()
-                scrim.animate().alpha(0f).setDuration(180)
-                    .withEndAction { scrim.visibility = View.GONE }.start()
-            }
-        }
-        closeDrawerAction = closeDrawer
 
         selectPage = { index ->
             val selected = index.coerceIn(0, pages.lastIndex)
-            val changed = selected != selectedPage
-            if (changed) {
+            if (selected != selectedPage) {
                 pages[selectedPage].animate().cancel()
                 pages[selectedPage].visibility = View.GONE
                 pages[selected].apply {
@@ -1098,28 +1885,163 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                     animate().alpha(1f).translationY(0f).setDuration(180).start()
                 }
             }
-            drawerItems.forEach { (itemIndex, row) ->
-                val active = itemIndex == selected
-                row.setTextColor(if (active) ui.accent else ui.text)
-                row.background = if (active)
-                    ui.softBackground()
-                else
-                    null
-                row.isSelected = active
-            }
             selectedPage = selected
             navigationTitle.text = pageTitles[selected]
+            navigationSubtitle.text = pageSubtitles[selected] + " · " +
+                (if (RelayHub.connected) "Relay online" else "Relay offline")
+            refreshStatusDot()
+            paintNav(selected)
+        }
+
+        fun showPrivacy() {
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Privacy & limits")
+                .setMessage(
+                    "Relay connections, calls and tracking actions start only when you choose them. " +
+                        "Location is shared only after a one-time request and Android permission.\n\n" +
+                        "700-number calls are relay-carried: there is no direct UDP or STUN path, so " +
+                        "audio and video travel through the relay as ciphertext. Ringing in the " +
+                        "background is best-effort while the app process lives. Windows sends no " +
+                        "camera video without its Python helper. In-call CHAT is refused because it " +
+                        "is unsealed on the signalling line.\n\n" +
+                        "SIM telemetry through a modem, the WiFi mesh and the shared-folder transport " +
+                        "remain Windows-only. Carrier USSD output is not returned to Android apps; the " +
+                        "USSD page hands the code to the system dialer for you to review."
+                )
+                .setPositiveButton("Close", null)
+                .show()
+        }
+
+        openMoreSheet = {
+            val dialog = Dialog(this)
+            val sheet = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ui.card(24)
+                setPadding(dp(20), dp(10), dp(20), dp(18))
+            }
+            sheet.addView(View(this).apply {
+                background = ui.rounded(ui.border, 999)
+            }, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(14)
+            })
+            sheet.addView(TextView(this).apply {
+                text = "ALL MODULES"
+                ui.label(this)
+                setTextColor(ui.faint)
+            })
+            sheet.addView(TextView(this).apply {
+                text = "Everything the phone build can open."
+                textSize = 12f
+                setTextColor(ui.muted)
+                setPadding(0, dp(4), 0, dp(12))
+            })
+            fun moduleCard(title: String, description: String, iconRes: Int, page: Int): LinearLayout {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    background = ui.card(14, ui.surfaceAlt)
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = "Open $title"
+                    setOnClickListener {
+                        dialog.dismiss()
+                        selectPage(page)
+                    }
+                }
+                card.addView(ImageView(this).apply {
+                    setImageResource(iconRes)
+                    setColorFilter(ui.accent)
+                }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(10) })
+                val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                text.addView(TextView(this).apply {
+                    this.text = title
+                    textSize = 13f
+                    setTextColor(ui.text)
+                    typeface = ui.bold
+                })
+                text.addView(TextView(this).apply {
+                    this.text = description
+                    textSize = 10f
+                    setTextColor(ui.faint)
+                })
+                card.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+                return card
+            }
+            val modules = listOf(
+                Triple("Video Call", "LiveKit invitation rooms", R.drawable.ic_video),
+                Triple("SIM Manager", "Readable device and network details", R.drawable.ic_cpu),
+                Triple("Apps", "Tracker bridge and utilities", R.drawable.ic_grid),
+                Triple("Agent", "Local commands and AI", R.drawable.ic_bot)
+            )
+            val pagesForModules = intArrayOf(2, 4, 6, 7)
+            modules.chunked(2).forEachIndexed { rowIndex, rowItems ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                rowItems.forEachIndexed { column, module ->
+                    val index = rowIndex * 2 + column
+                    row.addView(
+                        moduleCard(module.first, module.second, module.third, pagesForModules[index]),
+                        LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            if (column == 0) rightMargin = dp(8)
+                        }
+                    )
+                }
+                sheet.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            }
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(6), 0, 0)
+            }
+            actions.addView(Button(this).apply {
+                text = "Configure relay"
+                isAllCaps = false
+                ui.secondary(this)
+                minHeight = dp(44)
+                minimumHeight = dp(44)
+                setOnClickListener {
+                    dialog.dismiss()
+                    openRelaySettings()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+            actions.addView(Button(this).apply {
+                text = "Privacy & limits"
+                isAllCaps = false
+                ui.secondary(this)
+                minHeight = dp(44)
+                minimumHeight = dp(44)
+                setOnClickListener {
+                    dialog.dismiss()
+                    showPrivacy()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            sheet.addView(actions, LinearLayout.LayoutParams(-1, -2))
+            sheet.addView(TextView(this).apply {
+                text = MobileIdentityStore.format(identityStore.number) + "  ·  v" + appVersionName()
+                textSize = 10f
+                setTextColor(ui.faint)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, 0)
+            })
+            dialog.setContentView(sheet)
+            dialog.window?.apply {
+                setBackgroundDrawable(ColorDrawable(0x00000000))
+                setLayout(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                setGravity(Gravity.BOTTOM)
+                setDimAmount(0.45f)
+            }
+            dialog.show()
         }
         navigateToPage = { index -> selectPage(index) }
+        pageSelector = { index -> selectPage(index) }
 
         root.addView(appRoot, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        root.addView(scrim, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
-        ))
-        root.addView(drawer, FrameLayout.LayoutParams(
-            drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START
         ))
         setContentView(root)
         // First launch: the number card lives on SMS, so open it rather than
@@ -1175,13 +2097,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     }
 
     private var selectedPage = 0
-    private var drawerOpen = false
-    private var closeDrawerAction: () -> Unit = {}
-
+    private var pageSelector: (Int) -> Unit = {}
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (drawerOpen) {
-            closeDrawerAction()
+        if (selectedPage != 0) {
+            pageSelector(0)
         } else {
             super.onBackPressed()
         }
@@ -1826,6 +2746,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         if (!::relayEventsView.isInitialized) return
         val updated = relayEventsView.text.toString() + "\n" + event
         relayEventsView.text = if (updated.length > 20000) updated.takeLast(20000) else updated
+        if (::relayEventsLog.isInitialized) {
+            relayEventsLog.post { relayEventsLog.fullScroll(View.FOCUS_DOWN) }
+        }
+        if (::smsStatusPill.isInitialized) {
+            val online = RelayHub.connected
+            smsStatusPill.text = if (online) "ONLINE" else "OFFLINE"
+            smsStatusPill.setTextColor(if (online) ui.success else ui.danger)
+            if (::statusDot.isInitialized) {
+                statusDot.background = ui.circle(if (online) ui.success else ui.danger)
+            }
+        }
     }
 
     private fun requestVoiceInput() {
@@ -1925,9 +2856,34 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
 
     private fun showReply(reply: AgentReply, speakResponse: Boolean = false) {
         responseView.text = reply.text
-        if (speakResponse || reply.speech != null) {
+        appendAgentBubble(reply.text, false)
+        val shouldSpeak = speakResponse || reply.speech != null ||
+            (::speakRepliesToggle.isInitialized && speakRepliesToggle.isChecked)
+        if (shouldSpeak) {
             speak(reply.speech ?: reply.text)
         }
+    }
+
+    /** Appends one transcript bubble and keeps the newest line in view. */
+    private fun appendAgentBubble(text: String, fromUser: Boolean) {
+        if (!::agentTranscript.isInitialized) return
+        val bubble = TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            setTextColor(if (fromUser) ui.onAccent else ui.text)
+            background = ui.rounded(if (fromUser) ui.accent else ui.surfaceAlt, 14)
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setTextIsSelectable(true)
+            maxWidth = dp(290)
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (fromUser) Gravity.END else Gravity.START
+            setPadding(0, dp(3), 0, dp(3))
+        }
+        row.addView(bubble, LinearLayout.LayoutParams(-2, -2))
+        agentTranscript.addView(row, LinearLayout.LayoutParams(-1, -2))
+        agentScroll.post { agentScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun speak(text: String) {
@@ -2043,6 +2999,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         speech?.stop()
         speech?.shutdown()
         speech = null
+        dialTone?.release()
+        dialTone = null
         super.onDestroy()
     }
 }

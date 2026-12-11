@@ -1,19 +1,30 @@
 <resources>
-    <!-- Slate Pro: dark theme, same token names as values/colors.xml. -->
-    <color name="ui_bg">#0A0F1A</color>
-    <color name="ui_surface">#111927</color>
-    <color name="ui_surface_alt">#16202F</color>
-    <color name="ui_border">#233149</color>
-    <color name="ui_text">#E9EFFA</color>
-    <color name="ui_muted">#93A4BE</color>
+    <!-- Slate / Brand palette, dark theme. Same names as values/colors.xml. -->
+    <color name="ui_bg">#0B1220</color>
+    <color name="ui_surface">#131C31</color>
+    <color name="ui_surface_alt">#1B2740</color>
+    <color name="ui_border">#2A3A52</color>
+    <color name="ui_text">#E2E8F0</color>
+    <color name="ui_muted">#94A3B8</color>
     <color name="ui_faint">#6B7C96</color>
-    <color name="ui_accent">#7C8CFF</color>
-    <color name="ui_accent_soft">#1B2340</color>
-    <color name="ui_on_accent">#0A0F1A</color>
+    <color name="ui_accent">#3B82F6</color>
+    <color name="ui_accent_soft">#172554</color>
+    <color name="ui_on_accent">#FFFFFF</color>
     <color name="ui_success">#34D399</color>
     <color name="ui_danger">#F87171</color>
-    <color name="ui_video_deep">#12172B</color>
+    <color name="ui_video_deep">#0B0F19</color>
     <color name="ui_scrim">#B3000000</color>
+    <color name="ui_indigo">#818CF8</color>
+    <color name="ui_amber">#FBBF24</color>
+    <color name="ui_amber_soft">#2A2410</color>
+    <color name="ui_amber_border">#4A3A12</color>
+    <!-- Dark messaging / terminal surfaces stay dark in both themes. -->
+    <color name="ui_terminal_bg">#0F172A</color>
+    <color name="ui_terminal_surface">#131C31</color>
+    <color name="ui_terminal_border">#1E293B</color>
+    <color name="ui_terminal_text">#34D399</color>
+    <color name="ui_terminal_muted">#94A3B8</color>
+    <color name="ui_terminal_label">#E2E8F0</color>
     <!-- In-call surface stays dark in both themes on purpose. -->
     <color name="ui_call_bg">#0B1020</color>
     <color name="ui_call_surface">#14203A</color>
