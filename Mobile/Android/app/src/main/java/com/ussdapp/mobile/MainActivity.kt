@@ -625,17 +625,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 setTextColor(ui.terminalMuted)
             })
         }
-        fun darkEdit(hintText: String, numeric: Boolean = false): EditText = EditText(this).apply {
-            hint = hintText
-            setHintTextColor(ui.terminalMuted)
-            setTextColor(ui.terminalLabel)
-            background = ui.darkInput()
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            textSize = 13f
-            isSingleLine = true
-            if (numeric) inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        }
-
         smsTier("PEERS")
         val smsPeers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         smsHub.addView(smsPeers)
@@ -883,6 +872,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             dialog.show()
         }
         openRelaySettings = { showRelaySettings() }
+        relaySettingsAction = { showRelaySettings() }
 
         renderSmsPeers()
         if (RelayHub.connected) {
@@ -2057,8 +2047,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 "This phone was issued " + MobileIdentityStore.format(identityStore.number) +
                     ".\n\nGive that number to the person on Windows. They can message it, and " +
                     "it will be the number this phone registers under.\n\nTo connect, open SMS, " +
-                    "enter the relay host and port, then tap Connect. The number and token are " +
-                    "already filled in for you."
+                    "tap Configure to enter the relay host and port, then tap Connect. The " +
+                    "number and token are already filled in for you."
             )
             .setPositiveButton("Got it", null)
             .show()
@@ -2098,6 +2088,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
 
     private var selectedPage = 0
     private var pageSelector: (Int) -> Unit = {}
+    private var relaySettingsAction: () -> Unit = {}
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (selectedPage != 0) {
@@ -2648,12 +2639,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             appendRelayEvent(
                 "Kept the number issued to this phone (" +
                     MobileIdentityStore.format(number) +
-                    "). Tap \"Get a different number\" to change it."
+                    "). Tap NEW NUMBER in the SMS panel to change it."
             )
         }
         val token = relayTokenInput.text.toString().trim().ifBlank { identityStore.token }
         if (host.isBlank() || port == null || port !in 1..65535) {
-            appendRelayEvent("Enter the relay host and a valid TCP port.")
+            appendRelayEvent("Enter the relay host and a valid TCP port in Configure.")
+            Toast.makeText(this, "Enter the relay host and port in Configure first.", Toast.LENGTH_LONG).show()
+            relaySettingsAction()
             return
         }
         identityStore.saveRelay(host, port)
