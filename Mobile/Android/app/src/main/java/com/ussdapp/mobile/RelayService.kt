@@ -152,19 +152,25 @@ class RelayService : Service(), RelayHub.Listener {
             } else {
                 startForeground(STATUS_ID, notification)
             }
-        } catch (error: SecurityException) {
+        } catch (error: Exception) {
             // A microphone-typed service needs while-in-use access. If the
-            // system refuses that type, keep the relay alive with the declared
+            // system refuses that type (SecurityException on 14, or a missing
+            // type on older releases), keep the relay alive with the declared
             // special-use type instead of taking the whole call down.
             val fallback = if (Build.VERSION.SDK_INT >= 34) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             } else {
                 0
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(STATUS_ID, notification, fallback)
-            } else {
-                startForeground(STATUS_ID, notification)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(STATUS_ID, notification, fallback)
+                } else {
+                    startForeground(STATUS_ID, notification)
+                }
+            } catch (_: Exception) {
+                // The notification is the only thing left to lose here; the
+                // relay connection itself stays up.
             }
         }
     }

@@ -1206,6 +1206,16 @@ class CallActivity : Activity(), RelayHub.Listener {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (relayMode && RelayService.requested) {
+            // Re-declare the foreground-service types while this screen is in
+            // front. A microphone type added while the app is in the background
+            // can be refused on Android 14; a while-in-use start is not.
+            runCatching { RelayService.start(this) }
+        }
+    }
+
     override fun onDestroy() {
         if (relayMode) {
             RelayHub.removeListener(this)

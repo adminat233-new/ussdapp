@@ -94,6 +94,7 @@ class RelayCallEngine(
     @Volatile private var videoRequested = false
     @Volatile private var incomingFrom: String? = null
     @Volatile private var lastMediaAt = 0L
+    @Volatile private var silenceReported = false
     @Volatile private var peerProved = false
     @Volatile private var rxFrames = 0L
     @Volatile private var running = false
@@ -138,6 +139,7 @@ class RelayCallEngine(
             verified = false
             peerProved = false
             rxFrames = 0
+            silenceReported = false
             key = null
             videoRequested = video
             videoActive = false
@@ -179,6 +181,7 @@ class RelayCallEngine(
             verified = true
             peerProved = false
             rxFrames = 0
+            silenceReported = false
             videoRequested = withVideo
             videoActive = false
             videoChunks.clear()
@@ -314,6 +317,15 @@ class RelayCallEngine(
         } catch (_: Exception) {
             return
         }
+        if (datagram.isEmpty()) return
+        val now = System.currentTimeMillis()
+        // The keepalive is tiny, keyless and only proves the peer is alive.
+        // Treating it as liveness matters: a peer whose microphone is muted
+        // sends no audio, and silence is not a reason to hang up.
+        if (datagram[0] == PKT_KEEPALIVE) {
+            lastMediaAt = now
+            return
+        }
         if (datagram.size <= 17) return
         val type = datagram[0]
         val iv = datagram.copyOfRange(1, 17)
@@ -327,16 +339,15 @@ class RelayCallEngine(
             PKT_AUDIO -> {
                 if (plain.size < 2) return
                 rxFrames++
-                lastMediaAt = System.currentTimeMillis()
+                lastMediaAt = now
                 if (!playQueue.offer(plain)) {
                     // A stalled audio device must not grow without bound.
                 }
             }
             PKT_VIDEO -> {
-                lastMediaAt = System.currentTimeMillis()
+                lastMediaAt = now
                 reassembleVideo(plain)
             }
-            PKT_KEEPALIVE -> lastMediaAt = System.currentTimeMillis()
             PKT_ACK -> {
                 if (plain.size < 16) return
                 val count = plain.copyOfRange(0, 8)
@@ -344,7 +355,7 @@ class RelayCallEngine(
                 val wanted = hmac(k, count).copyOf(8)
                 if (MessageDigest.isEqual(mac, wanted)) {
                     peerProved = true
-                    lastMediaAt = System.currentTimeMillis()
+                    lastMediaAt = now
                 }
             }
         }
@@ -442,6 +453,7 @@ class RelayCallEngine(
             verified = true
             peerProved = false
             rxFrames = 0
+            silenceReported = false
             phase = Phase.ACTIVE
             lastMediaAt = System.currentTimeMillis()
             wantsVideo = videoRequested
@@ -595,8 +607,14 @@ class RelayCallEngine(
                 if (phase == Phase.ACTIVE) {
                     runCatching { sendKeepalive() }
                     runCatching { sendAck() }
-                    if (lastMediaAt > 0 && System.currentTimeMillis() - lastMediaAt > PEER_SILENCE_MS) {
-                        finish("The call ended: no media arrived from the peer for 20 seconds.", true)
+                    // Silence is not an answer (L20): a peer with a muted or
+                    // missing microphone sends no audio at all, so a quiet
+                    // stretch is reported, never turned into a hang-up.
+                    if (lastMediaAt > 0 && System.currentTimeMillis() - lastMediaAt > PEER_SILENCE_MS &&
+                        !silenceReported
+                    ) {
+                        silenceReported = true
+                        onState("No media from the peer for 20 seconds. The call is still connected.")
                     }
                 }
             }, 3, 3, TimeUnit.SECONDS)
@@ -789,6 +807,7 @@ class RelayCallEngine(
             verified = false
             mediaToken = null
             lastMediaAt = 0
+            silenceReported = false
             videoActive = false
             videoRequested = false
             synchronized(videoLock) { videoChunks.clear() }
