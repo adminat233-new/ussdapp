@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -58,6 +57,7 @@ class CallActivity : Activity(), RelayHub.Listener {
     private val chunkBytes = 6 * 1024
     private val dataTopic = "ussd.e2e.v1"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var ui: UiTheme
     private var relayMode = false
     private var relayEnded = false
     private var relayStartedAt = 0L
@@ -69,6 +69,7 @@ class CallActivity : Activity(), RelayHub.Listener {
     private lateinit var relayVideoToggle: Button
     private lateinit var relayHangup: Button
     private lateinit var relayStage: FrameLayout
+    private lateinit var relayStageCenter: LinearLayout
     private lateinit var relayRemoteVideo: ImageView
     private lateinit var relayLocalVideo: ImageView
     private lateinit var relayStageHint: TextView
@@ -143,6 +144,7 @@ class CallActivity : Activity(), RelayHub.Listener {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        ui = UiTheme(this)
         val relayDial = intent.getStringExtra("relay_dial")
         val relayAccept = intent.getBooleanExtra("relay_accept", false)
         if (relayDial != null || relayAccept) {
@@ -152,24 +154,21 @@ class CallActivity : Activity(), RelayHub.Listener {
             return
         }
         val preferences = getSharedPreferences("assistant", MODE_PRIVATE)
-        window.statusBarColor = Color.rgb(15, 23, 42)
-        window.navigationBarColor = Color.rgb(15, 23, 42)
+        window.statusBarColor = ui.bg
+        window.navigationBarColor = ui.bg
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(18), dp(16), dp(20))
-            setBackgroundColor(Color.rgb(15, 23, 42))
+            setPadding(dp(20), dp(18), dp(20), dp(28))
+            setBackgroundColor(ui.bg)
         }
         root.addView(TextView(this).apply {
             text = "Calls and video"
-            textSize = 24f
-            setTextColor(Color.rgb(226, 232, 240))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            ui.pageTitle(this)
         })
         root.addView(TextView(this).apply {
             text = "Create or join an invitation. Voice stays connected when video is toggled. Calls support up to eight people. Audio/video are encrypted in transit but are not app-level end-to-end encrypted yet; chat and files use the invitation key."
-            textSize = 13f
-            setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, dp(6), 0, dp(14))
+            ui.body(this)
+            setPadding(0, dp(6), 0, dp(18))
         })
         val setupPanel = sectionCard("Start or join a call")
         root.addView(setupPanel)
@@ -296,7 +295,7 @@ class CallActivity : Activity(), RelayHub.Listener {
         })
 
         setContentView(ScrollView(this).apply {
-            setBackgroundColor(Color.rgb(15, 23, 42))
+            setBackgroundColor(ui.bg)
             addView(root)
         })
         rebuildTiles()
@@ -304,12 +303,8 @@ class CallActivity : Activity(), RelayHub.Listener {
 
     private fun sectionCard(title: String): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-        background = GradientDrawable().apply {
-            setColor(Color.rgb(30, 41, 59))
-            cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), Color.rgb(51, 65, 85))
-        }
+        setPadding(dp(18), dp(18), dp(18), dp(16))
+        background = ui.card(20)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -318,9 +313,7 @@ class CallActivity : Activity(), RelayHub.Listener {
         }
         addView(TextView(this@CallActivity).apply {
             text = title
-            textSize = 17f
-            setTextColor(Color.rgb(226, 232, 240))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            ui.sectionTitle(this)
             setPadding(0, 0, 0, dp(10))
         })
     }
@@ -342,80 +335,145 @@ class CallActivity : Activity(), RelayHub.Listener {
             setTurnScreenOn(true)
         }
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Color.rgb(15, 23, 42)
-        window.navigationBarColor = Color.rgb(15, 23, 42)
+        window.statusBarColor = ui.callBg
+        window.navigationBarColor = ui.callBg
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(20))
-            setBackgroundColor(Color.rgb(15, 23, 42))
+            setPadding(dp(20), dp(18), dp(20), dp(24))
+            setBackgroundColor(ui.callBg)
         }
-        root.addView(TextView(this).apply {
-            text = "Encrypted call"
-            textSize = 22f
-            setTextColor(Color.rgb(226, 232, 240))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+
+        // Top strip: a seal chip on the left and the product mark on the right.
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topBar.addView(TextView(this).apply {
+            text = "\u25C8  Encrypted"
+            textSize = 12f
+            setTextColor(ui.callText)
+            setTypeface(ui.medium)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = ui.rounded(ui.callOverlay, 999)
         })
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        topBar.addView(TextView(this).apply {
+            text = "USSD MANAGER"
+            textSize = 11f
+            letterSpacing = 0.08f
+            setTextColor(ui.callAccent)
+            setTypeface(ui.medium)
+        })
+        root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
+
         relayStatus = TextView(this).apply {
             text = if (accept) "Answering the invitation..." else "Calling #$dial..."
-            textSize = 16f
-            setTextColor(Color.rgb(96, 165, 250))
-            setPadding(0, dp(10), 0, dp(6))
+            textSize = 22f
+            setTextColor(ui.callText)
+            setTypeface(ui.bold)
+            setPadding(0, dp(18), 0, dp(4))
         }
         root.addView(relayStatus)
         relayMedia = TextView(this).apply {
             text = "Media: not flowing yet"
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, 0, 0, dp(12))
+            setTextColor(ui.callMuted)
+            setPadding(0, 0, 0, dp(16))
         }
         root.addView(relayMedia)
 
+        val peerDigits = (RelayHub.engine?.peerNumber ?: dial ?: "").filter { it.isDigit() }
+        val initials = peerDigits.takeLast(2).ifBlank { "70" }
+
         relayStage = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            visibility = if (video) View.VISIBLE else View.GONE
+            background = GradientDrawable(
+                GradientDrawable.Orientation.BL_TR,
+                intArrayOf(ui.callSurface, ui.callBg)
+            ).apply {
+                cornerRadius = dp(28).toFloat()
+                setStroke(dp(1), ui.callBorder)
+            }
+            clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(240)
-            ).apply { bottomMargin = dp(14) }
+                0,
+                1f
+            ).apply { bottomMargin = dp(20) }
         }
         relayRemoteVideo = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "The other side's camera"
         }
         relayStage.addView(relayRemoteVideo, FrameLayout.LayoutParams(-1, -1))
-        relayStageHint = TextView(this).apply {
-            text = if (video) "Waiting for the camera picture..." else "Video is off"
-            textSize = 13f
-            setTextColor(Color.rgb(226, 232, 240))
+
+        relayStageCenter = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
         }
-        relayStage.addView(relayStageHint, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        relayStageCenter.addView(TextView(this).apply {
+            text = initials
+            textSize = 30f
+            setTextColor(ui.callText)
+            setTypeface(ui.bold)
+            gravity = Gravity.CENTER
+            background = ui.circle(ui.callOverlay)
+        }, LinearLayout.LayoutParams(dp(92), dp(92)))
+        relayStageCenter.addView(TextView(this).apply {
+            text = "Secure relay call"
+            textSize = 17f
+            setTextColor(ui.callText)
+            setTypeface(ui.medium)
+            setPadding(0, dp(14), 0, dp(4))
+        })
+        relayStageHint = TextView(this).apply {
+            text = if (video) "Waiting for the camera picture..." else "Voice call · camera off"
+            textSize = 12f
+            setTextColor(ui.callMuted)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        relayStageCenter.addView(relayStageHint)
+        relayStage.addView(relayStageCenter, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+
         relayLocalVideo = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
             contentDescription = "This phone's camera preview"
+            background = ui.rounded(ui.callBg, 12)
+            clipToOutline = true
         }
         relayStage.addView(relayLocalVideo, FrameLayout.LayoutParams(dp(96), dp(72), Gravity.END or Gravity.BOTTOM).apply {
-            setMargins(0, 0, dp(8), dp(8))
+            setMargins(0, 0, dp(12), dp(12))
         })
         root.addView(relayStage)
 
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        relayMute = Button(this).apply {
-            text = "Mute"
+        fun callControl(label: String, description: String): Button = Button(this).apply {
+            text = label
             isAllCaps = false
-            contentDescription = "Mute or unmute the microphone"
+            textSize = 11f
+            typeface = ui.medium
+            setTextColor(ui.callText)
+            background = ui.callCircle()
+            stateListAnimator = null
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.CENTER
+            contentDescription = description
+        }
+
+        relayMute = callControl("Mute", "Mute or unmute the microphone").apply {
             setOnClickListener {
                 val active = RelayHub.engine ?: return@setOnClickListener
                 active.setMuted(!active.isMuted)
                 text = if (active.isMuted) "Unmute" else "Mute"
             }
         }
-        relaySpeaker = Button(this).apply {
-            text = "Speaker"
-            isAllCaps = false
+        relaySpeaker = callControl("Speaker", "Play the call through the phone's speaker instead of the earpiece").apply {
             isEnabled = false
-            contentDescription = "Play the call through the phone's speaker instead of the earpiece"
             setOnClickListener {
                 val engine = RelayHub.engine ?: return@setOnClickListener
                 if (!engine.active) return@setOnClickListener
@@ -424,11 +482,8 @@ class CallActivity : Activity(), RelayHub.Listener {
                 text = if (on) "Earpiece" else "Speaker"
             }
         }
-        relayVideoToggle = Button(this).apply {
-            text = if (video) "Turn video off" else "Turn video on"
-            isAllCaps = false
+        relayVideoToggle = callControl(if (video) "Video on" else "Video off", "Turn this phone's camera on or off during the call").apply {
             isEnabled = false
-            contentDescription = "Turn this phone's camera on or off during the call"
             setOnClickListener {
                 val engine = RelayHub.engine ?: return@setOnClickListener
                 if (!engine.active) return@setOnClickListener
@@ -439,42 +494,41 @@ class CallActivity : Activity(), RelayHub.Listener {
                 }
             }
         }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val dialSize = dp(68)
+        controls.addView(relayMute, LinearLayout.LayoutParams(dialSize, dialSize).apply { rightMargin = dp(20) })
+        controls.addView(relaySpeaker, LinearLayout.LayoutParams(dialSize, dialSize).apply { rightMargin = dp(20) })
+        controls.addView(relayVideoToggle, LinearLayout.LayoutParams(dialSize, dialSize))
+        root.addView(controls, LinearLayout.LayoutParams(-1, -2))
+
         relayHangup = Button(this).apply {
-            text = "Hang up"
+            text = "End call"
             isAllCaps = false
-            primaryAction()
+            textSize = 15f
+            typeface = ui.medium
+            setTextColor(ui.callText)
+            background = ui.callPill(ui.callDanger, 16)
+            stateListAnimator = null
             contentDescription = "End the call"
             setOnClickListener {
                 RelayHub.engine?.hangup()
                 finish()
             }
         }
-        actions.addView(relayMute, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-        actions.addView(relaySpeaker, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(actions)
-        val videoActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
-        }
-        videoActions.addView(relayVideoToggle, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-        videoActions.addView(relayHangup, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(videoActions)
+        root.addView(relayHangup, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(14) })
 
         root.addView(TextView(this).apply {
-            text = "Signalling is the desktop app's INVITE/ACCEPT handshake, signed with this phone's RSA identity. " +
-                "Audio is 16 kHz mono PCM in 20 ms frames; video is 320x240 MJPEG in the desktop app's chunk format. " +
-                "Both are AES-CTR encrypted and carried in the relay's RM lines. Playback uses the phone's call " +
-                "audio route, so Speaker moves it between the earpiece and the loudspeaker. " +
-                "Direct UDP media is not part of this Android build."
-            textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, dp(18), 0, 0)
+            text = "AES-CTR over the relay's RM lines · 16 kHz audio · 320x240 video · no direct UDP path"
+            textSize = 11f
+            setTextColor(ui.callMuted)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
         })
-        setContentView(ScrollView(this).apply {
-            isFillViewport = true
-            setBackgroundColor(Color.rgb(15, 23, 42))
-            addView(root)
-        })
+
+        setContentView(root)
 
         val engine = RelayHub.engine
         if (engine == null) {
@@ -558,6 +612,7 @@ class CallActivity : Activity(), RelayHub.Listener {
                 if (bitmap == null || !relayMode || relayEnded) return@runOnUiThread
                 relayRemoteVideo.setImageBitmap(bitmap)
                 relayStageHint.visibility = View.GONE
+                if (::relayStageCenter.isInitialized) relayStageCenter.visibility = View.GONE
                 remoteFrames++
             }
         }
@@ -566,14 +621,26 @@ class CallActivity : Activity(), RelayHub.Listener {
     private fun applyRelayVideo(enabled: Boolean) {
         relayWantsVideo = enabled
         if (!::relayStage.isInitialized) return
-        relayStage.visibility = if (enabled) View.VISIBLE else View.GONE
+        // The stage is always on screen; video fills it and the centre label is
+        // hidden once a remote frame arrives.
+        relayStage.visibility = View.VISIBLE
         if (::relayVideoToggle.isInitialized) {
-            relayVideoToggle.text = if (enabled) "Turn video off" else "Turn video on"
+            relayVideoToggle.text = if (enabled) "Video on" else "Video off"
         }
         if (enabled) {
+            if (remoteFrames == 0L && ::relayStageCenter.isInitialized) {
+                relayStageCenter.visibility = View.VISIBLE
+            }
             startRelayCamera()
         } else {
             stopRelayCamera()
+            relayRemoteVideo.setImageDrawable(null)
+            if (::relayStageHint.isInitialized) {
+                relayStageHint.visibility = View.VISIBLE
+                relayStageHint.text = "Voice call · camera off"
+            }
+            if (::relayStageCenter.isInitialized) relayStageCenter.visibility = View.VISIBLE
+            if (::relayLocalVideo.isInitialized) relayLocalVideo.visibility = View.GONE
         }
     }
 
@@ -639,10 +706,7 @@ class CallActivity : Activity(), RelayHub.Listener {
     }
 
     private fun Button.primaryAction() {
-        background = getDrawable(R.drawable.button_primary)
-        setTextColor(Color.WHITE)
-        minHeight = dp(48)
-        minimumHeight = dp(48)
+        ui.primary(this)
     }
 
     private fun requestMicrophone(continuation: () -> Unit) {

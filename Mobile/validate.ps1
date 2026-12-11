@@ -296,4 +296,55 @@ if ([string]::IsNullOrWhiteSpace($lostBody) -or $lostBody -match 'cancel\(MISSED
     throw "A relay drop must not cancel the missed-call notification"
 }
 
+# ---- Slate Pro UI tokens ----
+# One token set drives code, XML styles and drawables. Light and dark must
+# define exactly the same names; otherwise a missing night token silently
+# falls back to the light value and the theme stops being a theme.
+$themeDir = Join-Path $PSScriptRoot "Android\app\src\main\res"
+$lightTokens = Join-Path $themeDir "values\colors.xml"
+$darkTokens = Join-Path $themeDir "values-night\colors.xml"
+$uiTheme = Join-Path $PSScriptRoot "Android\app\src\main\java\com\ussdapp\mobile\UiTheme.kt"
+if (-not (Test-Path -LiteralPath $lightTokens) -or
+    -not (Test-Path -LiteralPath $darkTokens) -or
+    -not (Test-Path -LiteralPath $uiTheme)) {
+    throw "Slate Pro token set is missing"
+}
+$lightNames = @(Select-String -Path $lightTokens -Pattern '<color name="([^"]+)"' -AllMatches |
+    ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+$darkNames = @(Select-String -Path $darkTokens -Pattern '<color name="([^"]+)"' -AllMatches |
+    ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+if ($lightNames.Count -eq 0 -or ($lightNames -join ",") -ne ($darkNames -join ",")) {
+    throw "Light and dark token sets define different color names"
+}
+$uiThemeSource = Get-Content -Raw $uiTheme
+if ($uiThemeSource -notmatch "val accent" -or
+    $uiThemeSource -notmatch "fun primary\(button: Button\)" -or
+    $uiThemeSource -notmatch "fun card\(" -or
+    $uiThemeSource -notmatch "callBg") {
+    throw "UiTheme helper layer is incomplete"
+}
+if ($androidActivity -notmatch "ui = UiTheme\(this\)" -or
+    $androidActivity -notmatch "ui\.label\(this\)" -or
+    $androidActivity -notmatch "ui\.pageTitle\(this\)" -or
+    $androidActivity -notmatch "addSectionCard" -or
+    $androidActivity -notmatch "ui\.checkbox\(this\)") {
+    throw "MainActivity does not use the shared UI token layer"
+}
+if ($androidCallScreen -notmatch "ui = UiTheme\(this\)" -or
+    $androidCallScreen -notmatch "ui\.callBg" -or
+    $androidCallScreen -notmatch "ui\.callCircle\(" -or
+    $androidCallScreen -notmatch "ui\.callPill\(" -or
+    $androidCallScreen -notmatch "relayHangup" -or
+    $androidCallScreen -notmatch "relaySpeaker") {
+    throw "The in-call screen does not use the call-surface token layer"
+}
+$staleColors = '\bColor\.(rgb|argb|parseColor|WHITE|BLACK)\b'
+if ($androidActivity -match $staleColors -or $androidCallScreen -match $staleColors) {
+    throw "A hardcoded color literal survived the token migration"
+}
+if ($androidActivity -notmatch "fun addPageHeading" -or
+    $androidActivity -match "does not yet dial") {
+    throw "Dialer copy still says 700-number dialing is missing"
+}
+
 Write-Output "MOBILE CONTRACT VALIDATION: PASS"

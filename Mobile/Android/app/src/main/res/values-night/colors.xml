@@ -1,0 +1,26 @@
+<resources>
+    <!-- Slate Pro: dark theme, same token names as values/colors.xml. -->
+    <color name="ui_bg">#0A0F1A</color>
+    <color name="ui_surface">#111927</color>
+    <color name="ui_surface_alt">#16202F</color>
+    <color name="ui_border">#233149</color>
+    <color name="ui_text">#E9EFFA</color>
+    <color name="ui_muted">#93A4BE</color>
+    <color name="ui_faint">#6B7C96</color>
+    <color name="ui_accent">#7C8CFF</color>
+    <color name="ui_accent_soft">#1B2340</color>
+    <color name="ui_on_accent">#0A0F1A</color>
+    <color name="ui_success">#34D399</color>
+    <color name="ui_danger">#F87171</color>
+    <color name="ui_video_deep">#12172B</color>
+    <color name="ui_scrim">#B3000000</color>
+    <!-- In-call surface stays dark in both themes on purpose. -->
+    <color name="ui_call_bg">#0B1020</color>
+    <color name="ui_call_surface">#14203A</color>
+    <color name="ui_call_border">#24304A</color>
+    <color name="ui_call_text">#F2F6FF</color>
+    <color name="ui_call_muted">#9AA9C4</color>
+    <color name="ui_call_accent">#8B93FF</color>
+    <color name="ui_call_danger">#F04438</color>
+    <color name="ui_call_overlay">#1FFFFFFF</color>
+</resources>

@@ -10,7 +10,6 @@ import android.content.Context
 import android.os.Bundle
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
@@ -102,6 +101,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private var speech: TextToSpeech? = null
     private var speechReady = false
     private var pendingSpeech: String? = null
+    private lateinit var ui: UiTheme
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -115,15 +115,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         ai = GeminiAssistant(this)
         speech = TextToSpeech(this, this)
 
-        window.statusBarColor = Color.rgb(15, 23, 42)
-        window.navigationBarColor = Color.rgb(15, 23, 42)
+        ui = UiTheme(this)
+        window.statusBarColor = ui.bg
+        window.navigationBarColor = ui.bg
 
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.rgb(15, 23, 42))
+            setBackgroundColor(ui.bg)
         }
         val appRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(15, 23, 42))
+            setBackgroundColor(ui.bg)
         }
         // The drawer is assigned after the page list exists; the app bar only
         // needs a stable name to call.
@@ -131,67 +132,71 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val appBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(10), dp(14), dp(10))
-            setBackgroundColor(Color.rgb(30, 41, 59))
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+            setBackgroundColor(ui.bg)
         }
         appBar.addView(Button(this).apply {
             text = "\u2630"
             isAllCaps = false
-            textSize = 20f
+            textSize = 18f
             minWidth = 0
             minimumWidth = 0
             minHeight = 0
             minimumHeight = 0
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setTextColor(Color.rgb(226, 232, 240))
-            background = roundedSurface(Color.rgb(51, 65, 85), dp(10))
+            setPadding(0, 0, 0, 0)
+            setTextColor(ui.muted)
+            background = ui.card(13)
+            stateListAnimator = null
             contentDescription = "Open navigation"
             setOnClickListener { openDrawer() }
-        }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(10) })
+        }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { rightMargin = dp(12) })
         val brand = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         brand.addView(TextView(this).apply {
             text = "\u25C9"
-            textSize = 20f
+            textSize = 19f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = roundedSurface(Color.rgb(59, 130, 246), dp(12))
-        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(10) })
+            setTextColor(ui.onAccent)
+            background = ui.rounded(ui.accent, 13)
+        }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { rightMargin = dp(12) })
         val brandTitle = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         brandTitle.addView(TextView(this).apply {
-            text = "USSD MANAGER PRO"
-            textSize = 9f
-            setTextColor(Color.rgb(96, 165, 250))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            letterSpacing = 0.08f
+            text = "USSD MANAGER"
+            ui.label(this)
         })
         val navigationTitle = TextView(this).apply {
             text = "Dialer"
-            textSize = 15f
-            setTextColor(Color.rgb(226, 232, 240))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            textSize = 17f
+            setTextColor(ui.text)
+            setTypeface(ui.medium)
         }
         brandTitle.addView(navigationTitle)
         brandTitle.addView(TextView(this).apply {
             text = "My number " + MobileIdentityStore.format(identityStore.number)
-            textSize = 10f
-            setTextColor(Color.rgb(148, 163, 184))
+            textSize = 11f
+            setTextColor(ui.faint)
         })
         brand.addView(brandTitle)
         appBar.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
         appBar.addView(Button(this).apply {
-            text = "Video"
+            text = "Call"
             isAllCaps = false
-            textSize = 12f
-            primaryAction()
+            textSize = 13f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(16), dp(9), dp(16), dp(9))
+            ui.primary(this)
+            minHeight = dp(40)
+            minimumHeight = dp(40)
             contentDescription = "Open calls, video, chat and file transfer"
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, CallActivity::class.java))
             }
-        })
-        appRoot.addView(appBar)
+        }, LinearLayout.LayoutParams(-2, -2))
+        appRoot.addView(appBar, LinearLayout.LayoutParams(-1, dp(64)))
+        appRoot.addView(ui.divider(this))
 
         val dialerContent = createPageContent()
         val contactsContent = createPageContent()
@@ -201,7 +206,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val ussdContent = createPageContent()
         val appsContent = createPageContent()
         val agentContent = createPageContent()
-        addPageHeading(dialerContent, "Dialer", "Cellular and internet calling. This phone can hand a carrier number to the system dialer; dialing a Windows 700 app number is not available yet.")
+        addPageHeading(dialerContent, "Dialer", "Place an encrypted call to a Windows 700 app number, or hand a carrier number to the system dialer. Calls ring through the app's relay.")
         addPageHeading(contactsContent, "Contacts", "Save app numbers on this device. No phone contacts are read.")
         addPageHeading(videoContent, "Video Call", "Voice and encrypted internet rooms. Create an invitation for a friend, or join theirs.")
         addPageHeading(smsContent, "SMS", "Messages, LAN peers and sealed relay chat. This is not carrier SMS.")
@@ -272,13 +277,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         responseView = TextView(this).apply {
             text = "Ready. Try /agent help."
             textSize = 15f
-            setTextColor(Color.rgb(226, 232, 240))
+            setTextColor(ui.text)
             setPadding(0, dp(10), 0, dp(8))
             setTextIsSelectable(true)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(15, 23, 42))
+                setColor(ui.bg)
                 cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.rgb(51, 65, 85))
+                setStroke(dp(1), ui.border)
             }
         }
         agentPanel.addView(responseView)
@@ -290,7 +295,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val speakReplies = CheckBox(this).apply {
             text = "Read AI responses aloud"
             isChecked = preferences.getBoolean("speak_replies", false)
-            setTextColor(Color.rgb(148, 163, 184))
+            ui.checkbox(this)
             setOnCheckedChangeListener { _, checked ->
                 preferences.edit().putBoolean("speak_replies", checked).apply()
             }
@@ -303,7 +308,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             text = "AI model: ${GeminiAssistant.DEFAULT_MODEL}\nPrompts are sent to Google only when you ask. " +
                 "A provider API key is required; any free quota is controlled by the provider."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(12), 0, dp(4))
         })
         apiKeyInput = EditText(this).apply {
@@ -329,7 +334,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         appsContent.addView(TextView(this).apply {
             text = "Privacy: relay connections, calls, and tracking actions start only when you choose them. Location is shared only after a one-time request and Android permission."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(dp(4), dp(12), dp(4), dp(8))
         })
         providerPanel.addView(Button(this).apply {
@@ -369,7 +374,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         myNumberView = TextView(this).apply {
             text = MobileIdentityStore.format(identityStore.number)
             textSize = 26f
-            setTextColor(Color.WHITE)
+            setTextColor(ui.text)
             setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
             setTextIsSelectable(true)
             setPadding(0, dp(2), 0, dp(8))
@@ -412,7 +417,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         myNumberStatus = TextView(this).apply {
             text = "Stored on this device. A relay registration token was generated with it; the app fills that in for you."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(8), 0, dp(6))
         }
         identityPanel.addView(myNumberStatus)
@@ -456,7 +461,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         relayPanel.addView(TextView(this).apply {
             text = "The number and token above were issued to this phone. Leave them as they are unless the relay says the number is already taken."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(2), 0, dp(4))
         })
         relayPanel.addView(Button(this).apply {
@@ -527,12 +532,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         trackerPanel.addView(TextView(this).apply {
             text = "Copy the other device ID from the status response. Disconnecting revokes that device's tracker credential."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
         })
         trackerStatusView = TextView(this).apply {
             text = "Not connected. Enter the HTTPS tracker service URL to begin."
             textSize = 13f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(8), 0, dp(4))
         }
         trackerPanel.addView(trackerStatusView)
@@ -591,10 +596,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         trackerOutputView = TextView(this).apply {
             text = "Tracker responses will appear here. Device credentials are stored securely and hidden from responses."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             setTextIsSelectable(true)
-            background = roundedSurface(Color.rgb(30, 41, 59), dp(10))
+            background = ui.rounded(ui.surfaceAlt, 10)
         }
         trackerPanel.addView(trackerOutputView)
         trackerMapLinks = LinearLayout(this).apply {
@@ -615,7 +620,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         appsStatusView = TextView(this).apply {
             text = "Open More to launch Laptop Tracker. If it is not installed, Android will ask you to confirm installation."
             textSize = 13f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(4), 0, dp(12))
         }
         trackerApps.addView(appsStatusView)
@@ -628,7 +633,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         trackerApps.addView(TextView(this).apply {
             text = "The included installer is handled by Android's package installer and requires your confirmation."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(12), 0, 0)
         })
         val dialPanel = addSectionCard(dialerContent, "Calling",
@@ -642,7 +647,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val dialStatus = TextView(this).apply {
             text = "Nothing has been dialled."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(8), 0, dp(6))
         }
         dialPanel.addView(dialStatus)
@@ -652,6 +657,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val videoToggle = CheckBox(this).apply {
             text = "Start with video (camera and microphone)"
             isChecked = false
+            ui.checkbox(this)
             contentDescription = "Include this phone's camera when the app-number call connects"
         }
         dialRow.addView(Button(this).apply {
@@ -710,7 +716,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 ". The other side needs USSD Manager Pro running and connected to the same relay. Voice is relayed " +
                 "in 20 ms encrypted frames; video is 320x240 MJPEG in the desktop app's chunk format, also relayed and encrypted."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(12), 0, 0)
         })
 
@@ -765,7 +771,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         videoPanel.addView(TextView(this).apply {
             text = "A reachable LiveKit service is required. Windows-to-mobile calling has not yet been verified on real devices and independent networks."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(12), 0, 0)
         })
 
@@ -785,7 +791,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         simPanel.addView(TextView(this).apply {
             text = "SIM serial (ICCID), subscriber ID (IMSI) and modem AT commands are deliberately not read: Android does not give them to ordinary apps, and this build has no modem service."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(12), 0, 0)
         })
 
@@ -798,7 +804,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         aboutPanel.addView(TextView(this).apply {
             text = "Not in this Android build yet: 700 app-number dialling, SIM/modem telemetry, WiFi mesh, sneakernet folder, group calls and file transfer. The app does not claim those here."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(12), 0, 0)
         })
 
@@ -819,7 +825,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             text = mobileContactsLoadError
                 ?: if (mobileContacts.isEmpty()) "No app contacts saved yet." else ""
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(8), 0, dp(6))
         }
         contactPanel.addView(contactsStatus)
@@ -884,7 +890,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val ussdStatus = TextView(this).apply {
             text = "Nothing has been sent."
             textSize = 12f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
             setPadding(0, dp(8), 0, dp(6))
         }
         ussdPanel.addView(ussdStatus)
@@ -917,7 +923,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         ).map { page ->
             ScrollView(this).apply {
                 isFillViewport = true
-                setBackgroundColor(Color.rgb(15, 23, 42))
+                setBackgroundColor(ui.bg)
                 addView(page)
             }
         }
@@ -943,47 +949,54 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         val drawerWidth = minOf(dp(312), (resources.displayMetrics.widthPixels * 0.82f).toInt())
         val drawer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(17, 24, 39))
-            setPadding(dp(16), dp(22), dp(16), dp(16))
+            setBackgroundColor(ui.surface)
+            setPadding(dp(20), dp(24), dp(20), dp(16))
             visibility = View.GONE
         }
         drawer.addView(TextView(this).apply {
-            text = "USSD MANAGER PRO"
-            textSize = 10f
-            setTextColor(Color.rgb(96, 165, 250))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            letterSpacing = 0.08f
+            text = "USSD MANAGER"
+            ui.label(this)
         })
         drawer.addView(TextView(this).apply {
             text = "Communication, made simple"
             textSize = 13f
-            setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, dp(2), 0, dp(2))
+            setTextColor(ui.muted)
+            setPadding(0, dp(3), 0, dp(14))
         })
         drawer.addView(TextView(this).apply {
-            text = "My number " + MobileIdentityStore.format(identityStore.number)
-            textSize = 14f
-            setTextColor(Color.rgb(226, 232, 240))
-            setTypeface(android.graphics.Typeface.MONOSPACE)
-            setPadding(0, dp(2), 0, dp(10))
+            text = MobileIdentityStore.format(identityStore.number)
+            textSize = 15f
+            setTextColor(ui.text)
+            setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = ui.rounded(ui.accentSoft, 12)
             setTextIsSelectable(true)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        drawer.addView(TextView(this).apply {
+            text = "Share this so a Windows contact can message or call you."
+            textSize = 12f
+            setTextColor(ui.faint)
+            setPadding(dp(2), dp(8), dp(2), dp(2))
         })
         fun addDrawerSection(title: String) {
             drawer.addView(TextView(this).apply {
                 text = title
                 textSize = 10f
-                setTextColor(Color.rgb(100, 116, 139))
+                setTextColor(ui.faint)
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 letterSpacing = 0.12f
-                setPadding(dp(12), dp(14), dp(12), dp(6))
+                setPadding(dp(12), dp(16), dp(12), dp(6))
             })
         }
         fun addDrawerItem(index: Int, icon: String, label: String) {
             val row = TextView(this).apply {
                 text = "$icon   $label"
                 textSize = 15f
-                setTextColor(Color.rgb(203, 213, 225))
-                setPadding(dp(12), dp(11), dp(12), dp(11))
+                setTextColor(ui.text)
+                setTypeface(ui.medium)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 isClickable = true
                 isFocusable = true
                 contentDescription = "Open $label"
@@ -996,7 +1009,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             drawer.addView(row, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(2) })
+            ).apply { bottomMargin = dp(4) })
         }
         addDrawerSection("COMMUNICATION")
         addDrawerItem(0, "\uD83D\uDCDE", "Dialer")
@@ -1013,9 +1026,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         drawer.addView(Button(this).apply {
             text = "Privacy & limits"
             isAllCaps = false
-            textSize = 12f
-            minHeight = 0
-            minimumHeight = 0
+            textSize = 13f
+            ui.secondary(this)
+            minHeight = dp(44)
+            minimumHeight = dp(44)
+            stateListAnimator = null
             setOnClickListener {
                 closeDrawer()
                 AlertDialog.Builder(this@MainActivity)
@@ -1023,9 +1038,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                     .setMessage(
                         "Relay connections, calls and tracking actions start only when you choose them. " +
                             "Location is shared only after a one-time request and Android permission.\n\n" +
-                            "This Android build does not yet dial Windows 700 app numbers, read SIM " +
-                            "telemetry through a modem, join the WiFi mesh, or use a shared folder. " +
-                            "Those remain Windows-only for now."
+                            "700-number calls are relay-carried: there is no direct UDP or STUN path, so " +
+                            "audio and video travel through the relay as ciphertext. Ringing in the " +
+                            "background is best-effort while the app process lives. Windows sends no " +
+                            "camera video without its Python helper. In-call CHAT is refused because it " +
+                            "is unsealed on the signalling line.\n\n" +
+                            "SIM telemetry through a modem, the WiFi mesh and the shared-folder transport " +
+                            "remain Windows-only."
                     )
                     .setPositiveButton("Close", null)
                     .show()
@@ -1034,12 +1053,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         drawer.addView(TextView(this).apply {
             text = "v" + appVersionName() + " · Android"
             textSize = 10f
-            setTextColor(Color.rgb(100, 116, 139))
+            setTextColor(ui.faint)
             setPadding(dp(12), dp(6), dp(12), 0)
         })
 
         val scrim = View(this).apply {
-            setBackgroundColor(Color.argb(170, 0, 0, 0))
+            setBackgroundColor(ui.scrim)
             visibility = View.GONE
         }
 
@@ -1081,9 +1100,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             }
             drawerItems.forEach { (itemIndex, row) ->
                 val active = itemIndex == selected
-                row.setTextColor(if (active) Color.WHITE else Color.rgb(203, 213, 225))
+                row.setTextColor(if (active) ui.accent else ui.text)
                 row.background = if (active)
-                    roundedSurface(Color.rgb(37, 99, 235), dp(10))
+                    ui.softBackground()
                 else
                     null
                 row.isSelected = active
@@ -1213,21 +1232,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
 
     private fun createPageContent(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(20), dp(16), dp(20))
+        setPadding(dp(20), dp(16), dp(20), dp(28))
     }
 
     private fun addPageHeading(parent: LinearLayout, title: String, description: String) {
         parent.addView(TextView(this).apply {
             text = title
-            textSize = 24f
-            setTextColor(Color.rgb(226, 232, 240))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            ui.pageTitle(this)
         })
         parent.addView(TextView(this).apply {
             text = description
-            textSize = 13f
-            setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, dp(4), 0, dp(16))
+            ui.body(this)
+            setPadding(0, dp(6), 0, dp(18))
         })
     }
 
@@ -1238,10 +1254,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         }
 
     private fun Button.primaryAction() {
-        background = getDrawable(R.drawable.button_primary)
-        setTextColor(Color.WHITE)
-        minHeight = dp(48)
-        minimumHeight = dp(48)
+        ui.primary(this)
     }
 
     private fun openLaptopTrackerApp() {
@@ -1298,12 +1311,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private fun addSectionCard(parent: LinearLayout, title: String, description: String): LinearLayout {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(14))
-            background = GradientDrawable().apply {
-                setColor(Color.rgb(30, 41, 59))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.rgb(51, 65, 85))
-            }
+            setPadding(dp(18), dp(18), dp(18), dp(16))
+            background = ui.card(20)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1313,15 +1322,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         }
         card.addView(TextView(this).apply {
             text = title
-            textSize = 18f
-            setTextColor(Color.rgb(226, 232, 240))
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            ui.sectionTitle(this)
         })
         card.addView(TextView(this).apply {
             text = description
-            textSize = 13f
-            setTextColor(Color.rgb(148, 163, 184))
-            setPadding(0, dp(5), 0, dp(8))
+            ui.body(this)
+            setPadding(0, dp(5), 0, dp(10))
         })
         parent.addView(card)
         return card
@@ -1365,12 +1371,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         row.addView(TextView(this).apply {
             text = label
             textSize = 13f
-            setTextColor(Color.rgb(148, 163, 184))
+            setTextColor(ui.muted)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(TextView(this).apply {
             text = value
             textSize = 13f
-            setTextColor(Color.rgb(226, 232, 240))
+            setTextColor(ui.text)
             gravity = Gravity.END
             setTextIsSelectable(true)
         }, LinearLayout.LayoutParams(-2, -2))
@@ -1509,7 +1515,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                     } else ""
                     trackerMapLinks.addView(TextView(this).apply {
                         text = "$deviceId · $status$lost$timestamp\n${"%.6f".format(java.util.Locale.US, lat)}, ${"%.6f".format(java.util.Locale.US, lng)}"
-                        setTextColor(Color.rgb(148, 163, 184))
+                        setTextColor(ui.muted)
                         setPadding(0, dp(8), 0, dp(4))
                     })
                     points.add(Triple(deviceId, lat, lng))
@@ -1553,7 +1559,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             if (found == 0) {
                 trackerMapLinks.addView(TextView(this).apply {
                     text = "No paired-device location has been reported. The device must share a location while it is available."
-                    setTextColor(Color.rgb(148, 163, 184))
+                    setTextColor(ui.muted)
                     setPadding(0, dp(8), 0, dp(4))
                 })
             }

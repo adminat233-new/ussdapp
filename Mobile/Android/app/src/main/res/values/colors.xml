@@ -1,0 +1,27 @@
+<resources>
+    <!-- Slate Pro: light theme. values-night/colors.xml carries the dark palette
+         for the same names, so code and styles resolve one token set. -->
+    <color name="ui_bg">#F4F6FB</color>
+    <color name="ui_surface">#FFFFFF</color>
+    <color name="ui_surface_alt">#EDF1F8</color>
+    <color name="ui_border">#E1E7F0</color>
+    <color name="ui_text">#0C1524</color>
+    <color name="ui_muted">#5A6A84</color>
+    <color name="ui_faint">#8794A8</color>
+    <color name="ui_accent">#4F46E5</color>
+    <color name="ui_accent_soft">#ECEBFF</color>
+    <color name="ui_on_accent">#FFFFFF</color>
+    <color name="ui_success">#0E9F6E</color>
+    <color name="ui_danger">#D92D20</color>
+    <color name="ui_video_deep">#1E1B4B</color>
+    <color name="ui_scrim">#66000000</color>
+    <!-- In-call surface stays dark in both themes on purpose. -->
+    <color name="ui_call_bg">#0B1020</color>
+    <color name="ui_call_surface">#14203A</color>
+    <color name="ui_call_border">#24304A</color>
+    <color name="ui_call_text">#F2F6FF</color>
+    <color name="ui_call_muted">#9AA9C4</color>
+    <color name="ui_call_accent">#8B93FF</color>
+    <color name="ui_call_danger">#F04438</color>
+    <color name="ui_call_overlay">#1FFFFFFF</color>
+</resources>
