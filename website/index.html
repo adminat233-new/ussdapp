@@ -973,7 +973,7 @@
             <p class="asset-meta"></p>
           </article>
         </div>
-        <p class="release-note">Preview builds are for testing and Android preview APKs are debug-signed. Stable downloads are published only after CI verifies Windows and Android signatures. Public downloads do not make the required relay, calling, tracker, or AI services public.</p>
+        <p class="release-note">Preview builds are for testing and Android preview APKs are debug-signed. Each CI preview uses that runner's own debug key, so it cannot install over an earlier preview - uninstall the old one first, which also resets the app number the app mints on first launch. Stable downloads are published only after CI verifies Windows and Android signatures. Public downloads do not make the required relay, calling, tracker, or AI services public.</p>
       </section>
 
       <footer class="site-foot">
