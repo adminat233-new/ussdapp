@@ -1001,7 +1001,7 @@
           copy: {
             all: "Use the configured relay for sealed text messaging and app-number voice and video calls; those calls use a per-call end-to-end key. LiveKit room calls and file transfer use their own services and are encrypted in transit, not app-level end-to-end encrypted.",
             windows: "The Windows client supports sealed relay text and app-number voice and video calls with a per-call end-to-end key. Its route depends on the configured relay; room calls depend on the calling service.",
-            android: "The Android client includes sealed relay text plus native voice and video calls to app numbers, using the desktop app's signalling and per-call DH/AES-CTR media over the relay. Identity keys are pinned per number and a changed key is refused. Calls use the phone's call audio route with an earpiece/speaker toggle; an unanswered call raises a missed-call notification. A dropped relay link is retried in the background with backoff while Android keeps the app process alive. Background ringing is best-effort in the same way; it is not a push wake-up. LiveKit room calls need service configuration.",
+            android: "The Android client includes sealed relay text plus native voice and video calls to app numbers, using the desktop app's signalling and per-call DH/AES-CTR media over the relay. Identity keys are pinned per number and a changed key is refused. Calls use the phone's call audio route with an earpiece/speaker toggle; an unanswered call raises a missed-call notification that survives a relay drop and the reconnect that follows. A dropped relay link is retried in the background with backoff while Android keeps the app process alive. Background ringing is best-effort in the same way; it is not a push wake-up. LiveKit room calls need service configuration.",
             ios: "The iOS client includes relay messaging and a LiveKit-based calls screen. Those room calls are encrypted in transit; they are not app-level end-to-end encrypted."
           }
         },
@@ -1371,7 +1371,7 @@
         if (!link || !meta || !availability || !asset) return false;
         var debugPreview = platform === "android" && /debug/i.test(asset.name);
         link.href = asset.browser_download_url;
-        link.textContent = debugPreview ? "Download Android preview" : "Download " + platformNames[platform];
+        link.textContent = debugPreview ? "Download Android debug build" : "Download " + platformNames[platform];
         link.removeAttribute("aria-disabled");
         link.setAttribute("rel", "noopener");
         link.setAttribute("download", asset.name);
@@ -1396,7 +1396,7 @@
           var asset = findAsset(assets, platform);
           if (enableDownload(platform, asset, release)) {
             available.push(platform === "android" && /debug/i.test(asset.name)
-              ? "Android debug preview"
+              ? "Android debug build"
               : platformNames[platform]);
           }
         });

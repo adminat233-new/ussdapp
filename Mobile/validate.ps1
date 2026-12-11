@@ -286,4 +286,14 @@ if ($androidCall -notmatch 'fun abort' -or
     throw "Relay reconnect, missed-call reporting or the shared connect path is incomplete"
 }
 
+# A dropped link must not erase a missed-call notice: it records something that
+# already happened, and the reconnect would otherwise hide the event it reports.
+$lostBody = [regex]::Match(
+    $androidService,
+    '(?s)override fun onRelayLost\(reason: String\)\s*\{(.*?)\n    \}'
+).Groups[1].Value
+if ([string]::IsNullOrWhiteSpace($lostBody) -or $lostBody -match 'cancel\(MISSED_ID\)') {
+    throw "A relay drop must not cancel the missed-call notification"
+}
+
 Write-Output "MOBILE CONTRACT VALIDATION: PASS"

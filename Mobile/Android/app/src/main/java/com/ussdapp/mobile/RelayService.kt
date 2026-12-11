@@ -193,8 +193,10 @@ class RelayService : Service(), RelayHub.Listener {
     }
 
     override fun onRelayLost(reason: String) {
+        // Only the in-progress call is tied to the dead link. A missed-call
+        // notice is a record of something that already happened and has to
+        // outlive the reconnect, or a drop hides the very event it reports.
         notifications?.cancel(CALL_ID)
-        notifications?.cancel(MISSED_ID)
         startInForeground()
         ensureSupervisor()
     }
