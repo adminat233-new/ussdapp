@@ -1427,7 +1427,7 @@
           releaseSelect.innerHTML = "";
           releases.forEach(function (release, index) {
             var label = release.name || release.tag_name;
-            if (release.prerelease) label += " (preview)";
+            if (release.prerelease && !/\(preview\)\s*$/i.test(label)) label += " (preview)";
             releaseSelect.add(new Option(label, String(index)));
           });
           releaseSelect.disabled = false;
