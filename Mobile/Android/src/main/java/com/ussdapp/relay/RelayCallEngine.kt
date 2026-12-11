@@ -40,7 +40,9 @@ class RelayCallEngine(
     private val onIncoming: (from: String, video: Boolean, verified: Boolean) -> Unit,
     private val onEnded: (String) -> Unit,
     private val onVideoFrame: (jpeg: ByteArray) -> Unit = {},
-    private val onVideoChanged: (enabled: Boolean) -> Unit = {}
+    private val onVideoChanged: (enabled: Boolean) -> Unit = {},
+    private val audioRoute: RelayAudioRoute? = null,
+    private val onMissed: (from: String, video: Boolean) -> Unit = { _, _ -> }
 ) {
     companion object {
         // Same packets and framing as Csharp/VoipService.cs.
@@ -124,6 +126,12 @@ class RelayCallEngine(
     val incomingNumber: String? get() = incomingFrom
     val videoEnabled: Boolean get() = videoActive
     val videoWanted: Boolean get() = videoRequested || videoActive || incomingVideo
+    val isSpeakerOn: Boolean get() = audioRoute?.speakerOn == true
+
+    /** Switches playback between the earpiece (the call default) and the speaker. */
+    fun setSpeaker(on: Boolean) {
+        audioRoute?.setSpeaker(on)
+    }
 
     // ---- outbound ----
 
@@ -217,6 +225,16 @@ class RelayCallEngine(
         }
     }
 
+    /**
+     * Ends the call locally because the transport is gone. No BYE is sent -
+     * there is no socket left to send it on - and the reason is shown, so a
+     * dropped link never looks like the peer hung up.
+     */
+    fun abort(reason: String) {
+        if (phase == Phase.IDLE) return
+        finish(reason, false)
+    }
+
     fun setMuted(value: Boolean) {
         muted = value
     }
@@ -279,7 +297,17 @@ class RelayCallEngine(
                 true
             }
             "BYE" -> {
-                if (from == peer) finish("The other side ended the call.", true)
+                if (from == peer) {
+                    // The caller gave up before this phone answered, so the
+                    // person did miss the call - record it instead of
+                    // cancelling the ring silently.
+                    if (phase == Phase.INCOMING) {
+                        val who = peer
+                        val vid = incomingVideo
+                        if (who != null) onMissed(who, vid)
+                    }
+                    finish("The other side ended the call.", true)
+                }
                 true
             }
             "DTMF" -> {
@@ -420,6 +448,7 @@ class RelayCallEngine(
                 if (phase == Phase.INCOMING) {
                     val pendingId = callId
                     val pendingPeer = peer
+                    if (pendingPeer != null) onMissed(pendingPeer, video)
                     finish("Missed the call from #${pendingPeer ?: "unknown"}: no answer in 45 seconds.", false)
                     if (pendingId != null && pendingPeer != null) {
                         runCatching { relay.sendCallSignal(pendingPeer, "REJECT|$pendingId") }
@@ -622,6 +651,9 @@ class RelayCallEngine(
     }
 
     private fun startAudio() {
+        // Claim the call audio route before the devices open: the mode has to
+        // be in place for the capture source and playback stream to use it.
+        audioRoute?.start()
         val minIn = android.media.AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             android.media.AudioFormat.CHANNEL_IN_MONO,
@@ -735,6 +767,9 @@ class RelayCallEngine(
         } catch (_: Exception) {
         }
         track = null
+        // Hand the audio route back only after the devices are released, so
+        // the mode change cannot race a still-open stream.
+        audioRoute?.stop()
     }
 
     private fun sendMedia(datagram: ByteArray) {

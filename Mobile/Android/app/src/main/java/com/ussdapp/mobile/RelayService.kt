@@ -14,6 +14,9 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.ussdapp.relay.MobileIdentityStore
+import com.ussdapp.relay.PeerKeyPins
+import com.ussdapp.relay.RelayConnector
 import com.ussdapp.relay.RelayHub
 
 /**
@@ -33,8 +36,15 @@ class RelayService : Service(), RelayHub.Listener {
         private const val ACTION_STOP = "com.ussdapp.mobile.relay.STOP"
         const val STATUS_ID = 71
         const val CALL_ID = 72
+        const val MISSED_ID = 73
         private const val STATUS_CHANNEL = "relay_status"
         private const val CALL_CHANNEL = "incoming_calls"
+        private const val MISSED_CHANNEL = "missed_calls"
+
+        // A link that dies is retried rather than left dead: the relay is one
+        // TCP socket, and a phone changes networks far more often than a PC.
+        // Backoff stops a dead relay from being hammered every second.
+        private val RECONNECT_DELAYS_MS = longArrayOf(2_000, 5_000, 10_000, 20_000, 30_000)
 
         /** True from service creation until the system or the user stops it. */
         @Volatile var running = false
@@ -53,6 +63,9 @@ class RelayService : Service(), RelayHub.Listener {
 
     private val notifications get() = getSystemService(NotificationManager::class.java)
 
+    /** Background reconnect loop, alive only while a retry is pending. */
+    @Volatile private var supervisor: Thread? = null
+
     override fun onCreate() {
         super.onCreate()
         running = true
@@ -64,9 +77,12 @@ class RelayService : Service(), RelayHub.Listener {
         when (intent?.action) {
             ACTION_STOP -> {
                 requested = false
+                supervisor?.interrupt()
+                supervisor = null
                 RelayHub.state("Disconnected from the relay by the notification action.")
                 RelayHub.reset()
                 notifications?.cancel(CALL_ID)
+                notifications?.cancel(MISSED_ID)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -80,6 +96,8 @@ class RelayService : Service(), RelayHub.Listener {
     override fun onDestroy() {
         running = false
         requested = false
+        supervisor?.interrupt()
+        supervisor = null
         RelayHub.removeListener(this)
         notifications?.cancel(CALL_ID)
         super.onDestroy()
@@ -142,6 +160,97 @@ class RelayService : Service(), RelayHub.Listener {
         startInForeground()
     }
 
+    override fun onCallMissed(from: String, video: Boolean) {
+        notifications?.cancel(CALL_ID)
+        // A visible screen shows the miss in its own event log; a second
+        // notification for something the person just watched happen is noise.
+        if (RelayHub.uiVisible) return
+        val open = PendingIntent.getActivity(
+            this,
+            MISSED_ID,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val kind = if (video) "video call" else "call"
+        val notification = NotificationCompat.Builder(this, MISSED_CHANNEL)
+            .setSmallIcon(android.R.drawable.sym_call_missed)
+            .setContentTitle("Missed encrypted $kind")
+            .setContentText("#$from called while this phone did not answer.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "#$from called and the call was not answered. The caller may try again " +
+                        "while both apps are connected."
+                )
+            )
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setAutoCancel(true)
+            .setShowWhen(true)
+            .setContentIntent(open)
+            .build()
+        notifications?.notify(MISSED_ID, notification)
+    }
+
+    override fun onRelayLost(reason: String) {
+        notifications?.cancel(CALL_ID)
+        notifications?.cancel(MISSED_ID)
+        startInForeground()
+        ensureSupervisor()
+    }
+
+    // ---- background reconnect ----
+
+    private fun ensureSupervisor() {
+        if (supervisor?.isAlive == true) return
+        if (!requested) return
+        supervisor = Thread({
+            var attempt = 0
+            try {
+                while (requested) {
+                    if (RelayHub.connected && RelayHub.client?.alive == true) break
+                    val delay = RECONNECT_DELAYS_MS[minOf(attempt, RECONNECT_DELAYS_MS.size - 1)]
+                    Thread.sleep(delay)
+                    if (!requested) break
+                    if (RelayHub.connected && RelayHub.client?.alive == true) break
+                    attempt++
+                    val store = MobileIdentityStore(this)
+                    val host = store.relayHost
+                    val port = store.relayPort
+                    if (host.isBlank() || port !in 1..65535) {
+                        RelayHub.state("Cannot reconnect: the relay address is not saved on this phone.")
+                        break
+                    }
+                    try {
+                        val pins = RelayHub.pins ?: PeerKeyPins(this)
+                        val session = RelayConnector.open(
+                            this,
+                            host,
+                            port,
+                            store.token,
+                            store.number,
+                            pins,
+                            onLog = { line -> RelayHub.log(line) }
+                        )
+                        RelayHub.install(session, pins)
+                        RelayHub.state("Relay reconnected as #${session.number}. Calls ring again.")
+                        startInForeground()
+                        break
+                    } catch (error: Exception) {
+                        RelayHub.state(
+                            "Relay reconnect attempt $attempt failed: " +
+                                (error.message ?: "connection refused") + ". Will retry."
+                        )
+                    }
+                }
+            } catch (_: InterruptedException) {
+            } finally {
+                supervisor = null
+            }
+        }, "ussd-relay-supervisor").apply { isDaemon = true }
+        supervisor?.start()
+    }
+
     // ---- foreground notification ----
 
     private fun startInForeground() {
@@ -192,6 +301,7 @@ class RelayService : Service(), RelayHub.Listener {
         val number = RelayHub.number.ifBlank { "an app number" }
         val call = engine?.peerNumber
         val state = when {
+            !RelayHub.connected -> "Reconnecting to the relay..."
             engine?.active == true && call != null ->
                 "In an encrypted call with #$call" + if (engine.videoEnabled) " (video)" else ""
             engine != null && engine.inCall ->
@@ -254,6 +364,14 @@ class RelayService : Service(), RelayHub.Listener {
                 )
             }
         }
-        manager.createNotificationChannels(listOf(status, calls))
+        val missed = NotificationChannel(
+            MISSED_CHANNEL,
+            "Missed calls",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Shown after a call to this number went unanswered."
+            setShowBadge(true)
+        }
+        manager.createNotificationChannels(listOf(status, calls, missed))
     }
 }

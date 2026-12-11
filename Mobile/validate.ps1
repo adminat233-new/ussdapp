@@ -21,6 +21,8 @@ $required = @(
     "Android\src\main\java\com\ussdapp\relay\RelayHub.kt",
     "Android\src\main\java\com\ussdapp\relay\RelayCallEngine.kt",
     "Android\src\main\java\com\ussdapp\relay\RelayVideoCamera.kt",
+    "Android\src\main\java\com\ussdapp\relay\RelayAudioRoute.kt",
+    "Android\src\main\java\com\ussdapp\relay\RelayConnector.kt",
     "Android\SealedMessageCheck.kts",
     "Android\src\main\java\com\ussdapp\relay\TrackerClient.kt",
     "Android\src\main\java\com\ussdapp\relay\MobileFeatures.kt",
@@ -91,7 +93,7 @@ if ($androidSeal -notmatch "OAEPWithSHA-1AndMGF1Padding" -or
 $androidActivity = Get-Content -Raw (Join-Path $PSScriptRoot "Android\app\src\main\java\com\ussdapp\mobile\MainActivity.kt")
 if ($androidActivity -notmatch "Connect to relay" -or
     $androidActivity -notmatch "Send encrypted message" -or
-    $androidActivity -notmatch "MobileMessagingSession") {
+    $androidActivity -notmatch "RelayConnector|MobileMessagingSession") {
     throw "Android secure chat user interface is incomplete"
 }
 $manifest = Get-Content -Raw (Join-Path $PSScriptRoot "Android\app\src\main\AndroidManifest.xml")
@@ -255,6 +257,33 @@ if ($androidActivity -notmatch 'Forget pin' -or
     $androidCallScreen -notmatch 'startRelayCamera' -or
     $androidCallScreen -notmatch 'setVideoEnabled') {
     throw "Android call UI does not expose pin recovery, video or background ringing"
+}
+
+$androidAudio = Get-Content -Raw (Join-Path $PSScriptRoot "Android\src\main\java\com\ussdapp\relay\RelayAudioRoute.kt")
+$androidHub = Get-Content -Raw (Join-Path $PSScriptRoot "Android\src\main\java\com\ussdapp\relay\RelayHub.kt")
+$androidConnector = Get-Content -Raw (Join-Path $PSScriptRoot "Android\src\main\java\com\ussdapp\relay\RelayConnector.kt")
+$androidRelay = Get-Content -Raw (Join-Path $PSScriptRoot "Android\src\main\java\com\ussdapp\relay\RelayClient.kt")
+if ($androidAudio -notmatch 'MODE_IN_COMMUNICATION' -or
+    $androidAudio -notmatch 'isSpeakerphoneOn' -or
+    $androidAudio -notmatch 'requestAudioFocus' -or
+    $androidCall -notmatch 'audioRoute\?\.start' -or
+    $androidCall -notmatch 'fun setSpeaker' -or
+    $androidCallScreen -notmatch 'relaySpeaker' -or
+    $androidCallScreen -notmatch 'isSpeakerOn') {
+    throw "In-call audio route or speaker toggle is incomplete"
+}
+if ($androidCall -notmatch 'fun abort' -or
+    $androidCall -notmatch 'onMissed' -or
+    $androidHub -notmatch 'fun lost' -or
+    $androidHub -notmatch 'fun install' -or
+    $androidHub -notmatch 'onCallMissed' -or
+    $androidRelay -notmatch 'onClosed' -or
+    $androidRelay -notmatch 'closedByUs' -or
+    $androidConnector -notmatch 'object RelayConnector' -or
+    $androidService -notmatch 'onCallMissed' -or
+    $androidService -notmatch 'ensureSupervisor' -or
+    $androidService -notmatch 'RECONNECT_DELAYS_MS') {
+    throw "Relay reconnect, missed-call reporting or the shared connect path is incomplete"
 }
 
 Write-Output "MOBILE CONTRACT VALIDATION: PASS"

@@ -37,14 +37,11 @@ import androidx.core.content.FileProvider
 import org.json.JSONObject
 import org.json.JSONArray
 import com.ussdapp.relay.AgentReply
-import com.ussdapp.relay.AndroidRelayIdentity
 import com.ussdapp.relay.GeminiAssistant
 import com.ussdapp.relay.MobileAgent
 import com.ussdapp.relay.MobileIdentityStore
-import com.ussdapp.relay.MobileMessagingSession
 import com.ussdapp.relay.PeerKeyPins
-import com.ussdapp.relay.RelayCallEngine
-import com.ussdapp.relay.RelayClient
+import com.ussdapp.relay.RelayConnector
 import com.ussdapp.relay.RelayHub
 import com.ussdapp.relay.TrackerClient
 import com.ussdapp.relay.TrackerCredentialStore
@@ -98,8 +95,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private var locationTargetUrl = ""
     private var locationTargetDeviceId = ""
     private val pins by lazy { PeerKeyPins(this) }
-    private var messaging: MobileMessagingSession? = null
     private var callDialogShowing = false
+    private var callDialog: AlertDialog? = null
     private val mobileContacts = LinkedHashMap<String, String>()
     @Volatile private var relayConnectGeneration = 0
     private var speech: TextToSpeech? = null
@@ -113,7 +110,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         RelayHub.addListener(this)
         // A rotation recreates this activity but must not tear down the relay
         // or an in-progress call, so re-adopt the shared session.
-        if (RelayHub.connected) messaging = RelayHub.messaging
         readMobileContacts(preferences)
         agent = MobileAgent(preferences.getString("wake_name", "Ussd") ?: "Ussd")
         ai = GeminiAssistant(this)
@@ -1737,55 +1733,34 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
         identityStore.saveRelay(host, port)
         if (relayTokenInput.text.toString().isBlank()) relayTokenInput.setText(identityStore.token)
         val generation = ++relayConnectGeneration
-        messaging?.close()
-        messaging = null
         RelayHub.reset()
         appendRelayEvent("Connecting to $host:$port as #$number...")
         Thread({
-            var pendingSession: MobileMessagingSession? = null
-            var pendingEngine: RelayCallEngine? = null
             try {
-                val identity = AndroidRelayIdentity(number)
-                val client = RelayClient(host, port, identity, android.os.Build.MODEL ?: "Android")
-                val session = MobileMessagingSession(this, client, identity) { event ->
-                    runOnUiThread {
-                        if (generation == relayConnectGeneration) appendRelayEvent(event)
-                    }
-                }
-                val engine = RelayCallEngine(
-                    identity,
-                    client,
-                    android.os.Build.MODEL ?: "Android",
+                val session = RelayConnector.open(
+                    this,
+                    host,
+                    port,
+                    token,
+                    number,
                     pins,
-                    onState = { RelayHub.state(it) },
-                    onIncoming = { from, video, verified -> RelayHub.incoming(from, video, verified) },
-                    onEnded = { reason -> RelayHub.ended(reason) },
-                    onVideoFrame = { jpeg -> RelayHub.videoFrame(jpeg) },
-                    onVideoChanged = { enabled -> RelayHub.videoChanged(enabled) }
+                    onLog = { event ->
+                        runOnUiThread {
+                            if (generation == relayConnectGeneration) appendRelayEvent(event)
+                        }
+                    }
                 )
-                session.calls = engine
-                pendingSession = session
-                pendingEngine = engine
-                session.connect(token)
                 runOnUiThread {
                     if (generation == relayConnectGeneration) {
-                        messaging = session
-                        RelayHub.messaging = session
-                        RelayHub.engine = engine
-                        RelayHub.identity = identity
-                        RelayHub.pins = pins
-                        RelayHub.number = number
-                        RelayHub.connected = true
+                        RelayHub.install(session, pins)
                         appendRelayEvent("Ready to call: dial a 700 app number from the Dialer page.")
                         startRelayService()
                     } else {
-                        session.close()
-                        engine.shutdown()
+                        session.engine.shutdown()
+                        runCatching { session.client.close() }
                     }
                 }
             } catch (error: Exception) {
-                pendingSession?.close()
-                pendingEngine?.shutdown()
                 runOnUiThread {
                     if (generation == relayConnectGeneration) {
                         RelayHub.connected = false
@@ -1824,7 +1799,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
     private fun sendSecureMessage() {
         val to = recipientInput.text.toString().trim()
         val text = chatInput.text.toString()
-        val session = messaging ?: RelayHub.messaging
+        val session = RelayHub.messaging
         if (session == null) {
             appendRelayEvent("Connect to a relay before sending a message.")
             return
@@ -1989,6 +1964,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
 
     override fun onCallEnded(reason: String) {
         callDialogShowing = false
+        callDialog?.dismiss()
+        callDialog = null
+        appendRelayEvent(reason)
+    }
+
+    override fun onCallMissed(from: String, video: Boolean) {
+        callDialogShowing = false
+        callDialog?.dismiss()
+        callDialog = null
+        appendRelayEvent("Missed ${if (video) "video " else ""}call from #$from.")
+    }
+
+    override fun onRelayLost(reason: String) {
+        callDialogShowing = false
+        callDialog?.dismiss()
+        callDialog = null
         appendRelayEvent(reason)
     }
 
@@ -2007,6 +1998,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             .setMessage("#$from is calling.\n\n$trust\n\nAnswering opens the call screen; $device.")
             .setPositiveButton("Answer") { _, _ ->
                 callDialogShowing = false
+                callDialog = null
                 startActivity(Intent(this@MainActivity, CallActivity::class.java).apply {
                     putExtra("relay_accept", true)
                     putExtra("relay_video", video)
@@ -2014,15 +2006,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             }
             .setNegativeButton("Decline") { _, _ ->
                 callDialogShowing = false
+                callDialog = null
                 RelayHub.engine?.reject()
             }
             .setOnCancelListener {
                 callDialogShowing = false
+                callDialog = null
                 RelayHub.engine?.reject()
             }
             .create()
         dialog.setCanceledOnTouchOutside(false)
         dialog.show()
+        callDialog = dialog
     }
 
     override fun onDestroy() {
@@ -2035,13 +2030,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             finishOneTimeLocationRequest(manager, mainHandler, activeLocationListener)
         }
         if (isFinishing) {
-            if (RelayService.requested) {
-                // The foreground service owns the session now. Closing it here
-                // would kill the one thing that can still receive a call.
-                messaging = null
-            } else {
-                messaging?.close()
-                messaging = null
+            if (!RelayService.requested) {
                 RelayHub.reset()
             }
         }

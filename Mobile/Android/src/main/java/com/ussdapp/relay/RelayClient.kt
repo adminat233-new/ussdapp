@@ -27,6 +27,17 @@ class RelayClient(
     private var writer: BufferedWriter? = null
     private var reader: BufferedReader? = null
     @Volatile private var listening = false
+    @Volatile private var closedByUs = false
+
+    /**
+     * Invoked once when the relay drops the link (or the socket fails) without
+     * this client asking for it. A dead socket is otherwise indistinguishable
+     * from a quiet one until the next write, which is too late for ringing.
+     */
+    @Volatile var onClosed: (() -> Unit)? = null
+
+    /** True while the socket is open and no one has called [close]. */
+    val alive: Boolean get() = socket?.isConnected == true && socket?.isClosed == false && !closedByUs
 
     fun connect(timeoutMs: Int = 5000) {
         require(host.isNotBlank())
@@ -121,6 +132,15 @@ class RelayClient(
                 if (listening) onFailure(error)
             } finally {
                 listening = false
+                // A reader that stops without close() means the link died.
+                // Tell the supervisor so it can reconnect and end any call.
+                if (!closedByUs) {
+                    closedByUs = true
+                    try {
+                        onClosed?.invoke()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }, "ussd-mobile-relay-reader").apply { isDaemon = true }.start()
     }
@@ -128,6 +148,9 @@ class RelayClient(
     fun readLine(): String = readRequired()
 
     override fun close() {
+        // Mark it first: the reader thread's finally block must not report
+        // this as a dropped link.
+        closedByUs = true
         listening = false
         try {
             if (socket != null) send("QUIT|")

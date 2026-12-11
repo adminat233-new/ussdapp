@@ -65,6 +65,7 @@ class CallActivity : Activity(), RelayHub.Listener {
     private lateinit var relayStatus: TextView
     private lateinit var relayMedia: TextView
     private lateinit var relayMute: Button
+    private lateinit var relaySpeaker: Button
     private lateinit var relayVideoToggle: Button
     private lateinit var relayHangup: Button
     private lateinit var relayStage: FrameLayout
@@ -101,6 +102,12 @@ class CallActivity : Activity(), RelayHub.Listener {
             relayMedia.text = route + if (engine.active) "  ·  ${seconds}s" else ""
             if (engine.active && engine.videoWanted != relayWantsVideo) applyRelayVideo(engine.videoWanted)
             if (::relayVideoToggle.isInitialized) relayVideoToggle.isEnabled = engine.active
+            if (::relaySpeaker.isInitialized) {
+                relaySpeaker.isEnabled = engine.active
+                // Keep the label describing the route actually in use, even
+                // if the system moved it (a headset plugging in, say).
+                if (engine.active) relaySpeaker.text = if (engine.isSpeakerOn) "Earpiece" else "Speaker"
+            }
             relayTicker.postDelayed(this, 1000)
         }
     }
@@ -404,6 +411,19 @@ class CallActivity : Activity(), RelayHub.Listener {
                 text = if (active.isMuted) "Unmute" else "Mute"
             }
         }
+        relaySpeaker = Button(this).apply {
+            text = "Speaker"
+            isAllCaps = false
+            isEnabled = false
+            contentDescription = "Play the call through the phone's speaker instead of the earpiece"
+            setOnClickListener {
+                val engine = RelayHub.engine ?: return@setOnClickListener
+                if (!engine.active) return@setOnClickListener
+                val on = !engine.isSpeakerOn
+                engine.setSpeaker(on)
+                text = if (on) "Earpiece" else "Speaker"
+            }
+        }
         relayVideoToggle = Button(this).apply {
             text = if (video) "Turn video off" else "Turn video on"
             isAllCaps = false
@@ -430,14 +450,22 @@ class CallActivity : Activity(), RelayHub.Listener {
             }
         }
         actions.addView(relayMute, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-        actions.addView(relayVideoToggle, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
-        actions.addView(relayHangup, LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(relaySpeaker, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(actions)
+        val videoActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        videoActions.addView(relayVideoToggle, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(6) })
+        videoActions.addView(relayHangup, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(videoActions)
 
         root.addView(TextView(this).apply {
             text = "Signalling is the desktop app's INVITE/ACCEPT handshake, signed with this phone's RSA identity. " +
                 "Audio is 16 kHz mono PCM in 20 ms frames; video is 320x240 MJPEG in the desktop app's chunk format. " +
-                "Both are AES-CTR encrypted and carried in the relay's RM lines. Direct UDP media is not part of this Android build."
+                "Both are AES-CTR encrypted and carried in the relay's RM lines. Playback uses the phone's call " +
+                "audio route, so Speaker moves it between the earpiece and the loudspeaker. " +
+                "Direct UDP media is not part of this Android build."
             textSize = 12f
             setTextColor(Color.rgb(148, 163, 184))
             setPadding(0, dp(18), 0, 0)
@@ -500,6 +528,7 @@ class CallActivity : Activity(), RelayHub.Listener {
         if (::relayMedia.isInitialized) relayMedia.text = "Media stopped."
         if (::relayHangup.isInitialized) relayHangup.isEnabled = false
         if (::relayMute.isInitialized) relayMute.isEnabled = false
+        if (::relaySpeaker.isInitialized) relaySpeaker.isEnabled = false
         if (::relayVideoToggle.isInitialized) relayVideoToggle.isEnabled = false
         if (::relayStageHint.isInitialized) relayStageHint.text = "Call ended"
         relayTicker.postDelayed({ if (!isFinishing) finish() }, 2500)
