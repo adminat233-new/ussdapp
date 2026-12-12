@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- The app works without a camera (voice calls, messaging, USSD), so do
+         not let Play hide it from camera-less devices. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <queries>
         <package android:name="com.find.tracker" />
         <intent>
@@ -18,6 +21,8 @@
     </queries>
     <application
         android:theme="@style/AppTheme"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="true"
         android:label="USSD Manager Pro">
         <provider

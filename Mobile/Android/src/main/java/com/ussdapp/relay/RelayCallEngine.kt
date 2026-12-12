@@ -660,13 +660,22 @@ class RelayCallEngine(
             android.media.AudioFormat.ENCODING_PCM_16BIT
         )
         val recordBuffer = maxOf(minIn, FRAME_BYTES * 8)
-        record = android.media.AudioRecord(
-            android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            SAMPLE_RATE,
-            android.media.AudioFormat.CHANNEL_IN_MONO,
-            android.media.AudioFormat.ENCODING_PCM_16BIT,
-            recordBuffer
-        )
+        record = try {
+            android.media.AudioRecord(
+                android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                SAMPLE_RATE,
+                android.media.AudioFormat.CHANNEL_IN_MONO,
+                android.media.AudioFormat.ENCODING_PCM_16BIT,
+                recordBuffer
+            )
+        } catch (error: SecurityException) {
+            // CallActivity asks for RECORD_AUDIO before answering or dialling,
+            // but the background service can hold a session that was started
+            // without it. A missing microphone must not become a dropped call
+            // (L20): keep the connection and say what is missing.
+            onState("Microphone permission is missing. The call stays connected without voice.")
+            null
+        }
         try {
             record?.startRecording()
         } catch (_: Exception) {
