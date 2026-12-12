@@ -26,6 +26,7 @@ import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -869,6 +870,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 setGravity(Gravity.BOTTOM)
                 setDimAmount(0.45f)
             }
+            animateSheetIn(dialog, scroller)
             dialog.show()
         }
         openRelaySettings = { showRelaySettings() }
@@ -1313,12 +1315,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
 
         val videoPanel = addSectionCard(videoContent, "Voice and video rooms",
             "Create an invitation and share it with a friend, or join their invitation. Rooms use your configured LiveKit service; this is not 700 app-number dialling.")
+        chipRow(videoPanel, listOf("Invitation rooms", "LiveKit service", "Encrypted in transit"))
         videoPanel.addView(Button(this).apply {
             text = "Open call center"
             isAllCaps = false
             primaryAction()
             setOnClickListener { startActivity(Intent(this@MainActivity, CallActivity::class.java)) }
-        })
+        }, LinearLayout.LayoutParams(-1, -2))
+        videoPanel.addView(Button(this).apply {
+            text = "Dial a 700 app number"
+            isAllCaps = false
+            setOnClickListener { pageSelector(0) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         videoPanel.addView(TextView(this).apply {
             text = "A reachable LiveKit service is required. Windows-to-mobile calling has not yet been verified on real devices and independent networks."
             textSize = 12f
@@ -1326,25 +1334,39 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             setPadding(0, dp(12), 0, 0)
         })
 
-        val simPanel = addSectionCard(simContent, "Device & network",
-            "Values an ordinary app can read without carrier access. ICCID, IMSI and modem AT commands are not exposed to apps on Android.")
+        val videoPaths = addSectionCard(videoContent, "Two call paths",
+            "The phone uses the relay for app-number calls and LiveKit for invitation rooms. Neither path is a carrier call and neither needs mobile minutes.")
+        chipRow(videoPaths, listOf("Relay · 700 numbers", "LiveKit · rooms", "No carrier minutes"))
+        addKeyValue(videoPaths, "App-number calls", "Dialer → 700 number → encrypted relay")
+        addKeyValue(videoPaths, "Room calls", "Invitation → LiveKit service")
+        addKeyValue(videoPaths, "Video", "Camera permission asked when the call starts")
+
         val telephony = try {
             getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         } catch (_: Exception) {
             null
         }
+        val simState = telephony?.simState ?: TelephonyManager.SIM_STATE_UNKNOWN
+        val simPanel = addSectionCard(simContent, "Device & network",
+            "Values an ordinary app can read without carrier access. ICCID, IMSI and modem AT commands are not exposed to apps on Android.")
+        chipRow(simPanel, listOf(
+            simStateLabel(simState),
+            safeText { telephony?.simOperatorName } ?: "No operator",
+            "Android " + (Build.VERSION.RELEASE ?: "?")
+        ))
         addKeyValue(simPanel, "Manufacturer", Build.MANUFACTURER ?: "Unknown")
         addKeyValue(simPanel, "Model", Build.MODEL ?: "Unknown")
         addKeyValue(simPanel, "Android", Build.VERSION.RELEASE ?: "Unknown")
         addKeyValue(simPanel, "SIM operator", safeText { telephony?.simOperatorName } ?: "Not available")
         addKeyValue(simPanel, "Network operator", safeText { telephony?.networkOperatorName } ?: "Not available")
-        addKeyValue(simPanel, "SIM state", simStateLabel(telephony?.simState ?: TelephonyManager.SIM_STATE_UNKNOWN))
-        simPanel.addView(TextView(this).apply {
-            text = "SIM serial (ICCID), subscriber ID (IMSI) and modem AT commands are deliberately not read: Android does not give them to ordinary apps, and this build has no modem service."
-            textSize = 12f
-            setTextColor(ui.muted)
-            setPadding(0, dp(12), 0, 0)
-        })
+        addKeyValue(simPanel, "SIM state", simStateLabel(simState))
+
+        val simLimits = addSectionCard(simContent, "Not exposed to apps",
+            "Android gives ordinary apps no carrier-side identifiers. This build does not pretend otherwise, and it has no modem service.")
+        chipRow(simLimits, listOf("ICCID · hidden", "IMSI · hidden", "AT commands · none"))
+        addKeyValue(simLimits, "SIM serial", "Not readable without carrier privileges")
+        addKeyValue(simLimits, "Subscriber ID", "Not readable without carrier privileges")
+        addKeyValue(simLimits, "Modem USSD", "Windows-only; the phone routes USSD to the system dialer")
 
         val aboutPanel = addSectionCard(appsContent, "About this build",
             "USSD Manager Pro for Android. The Windows app exposes a much larger surface; this page states what is shared and what is not.")
@@ -1358,6 +1380,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             setTextColor(ui.muted)
             setPadding(0, dp(12), 0, 0)
         })
+
+        val quickPanel = addSectionCard(appsContent, "Quick actions",
+            "Shortcuts on this device. Nothing here starts in the background; a tap is the only trigger.")
+        chipRow(quickPanel, listOf("Assistant", "Laptop Tracker", "Tracker status")) { label ->
+            when (label) {
+                "Assistant" -> navigateToPage(7)
+                "Laptop Tracker" -> openLaptopTrackerApp()
+                else -> (appsContent.parent as? ScrollView)
+                    ?.smoothScrollTo(0, (trackerPanel.top - dp(8)).coerceAtLeast(0))
+            }
+        }
+        addKeyValue(quickPanel, "Assistant", "Local commands and AI chat")
+        addKeyValue(quickPanel, "Laptop Tracker", "Pairing, status checks and lost mode")
+        addKeyValue(quickPanel, "Tracker status", "Jumps to Device tracking above")
+        appsContent.removeView(quickPanel)
+        appsContent.addView(quickPanel, 2)
 
         val contactPanel = addSectionCard(contactsContent, "Contacts",
             "App numbers saved on this device. Phone and SIM contacts are not read — this build has no contacts permission.")
@@ -1868,12 +1906,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             if (selected != selectedPage) {
                 pages[selectedPage].animate().cancel()
                 pages[selectedPage].visibility = View.GONE
-                pages[selected].apply {
-                    alpha = 0f
-                    translationY = dp(8).toFloat()
-                    visibility = View.VISIBLE
-                    animate().alpha(1f).translationY(0f).setDuration(180).start()
-                }
+                pages[selected].visibility = View.VISIBLE
+                animatePageIn(pages[selected])
             }
             selectedPage = selected
             navigationTitle.text = pageTitles[selected]
@@ -2025,6 +2059,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
                 setGravity(Gravity.BOTTOM)
                 setDimAmount(0.45f)
             }
+            animateSheetIn(dialog, sheet)
             dialog.show()
         }
         navigateToPage = { index -> selectPage(index) }
@@ -2157,6 +2192,82 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             setPadding(0, dp(6), 0, dp(18))
         })
     }
+
+    /** Fade the page in and stagger its top-level sections, so a tab change reads as motion rather than a jump. */
+    private fun animatePageIn(page: View) {
+        page.animate().cancel()
+        page.alpha = 0f
+        page.translationY = dp(10).toFloat()
+        page.animate().alpha(1f).translationY(0f).setDuration(200).start()
+
+        val content = (page as? ViewGroup)?.getChildAt(0) as? ViewGroup ?: return
+        val count = minOf(content.childCount, 10)
+        for (index in 0 until count) {
+            val child = content.getChildAt(index)
+            child.animate().cancel()
+            child.alpha = 0f
+            child.translationY = dp(12).toFloat()
+            child.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(28L * index)
+                .setDuration(230)
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .start()
+        }
+    }
+
+    /** Slides a bottom sheet up from the navigation bar instead of letting it pop in. */
+    private fun animateSheetIn(dialog: Dialog, content: View) {
+        dialog.setOnShowListener {
+            content.post {
+                content.translationY = (content.height + dp(16)).toFloat()
+                content.animate()
+                    .translationY(0f)
+                    .setDuration(240)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator())
+                    .start()
+            }
+        }
+    }
+
+    /**
+     * One horizontally scrolling row of pill labels. Pass an [onClick] only for
+     * chips that do something; informational chips stay non-clickable so they
+     * do not look like dead buttons.
+     */
+    private fun chipRow(
+        parent: LinearLayout,
+        labels: List<String>,
+        onClick: ((String) -> Unit)? = null
+    ): LinearLayout {
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        labels.forEach { label ->
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 11f
+                typeface = ui.medium
+                setTextColor(if (onClick == null) ui.muted else ui.text)
+                background = ui.chipBackground(false)
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                if (onClick != null) {
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = label
+                    setOnClickListener { onClick(label) }
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(7) })
+        }
+        scroll.addView(row)
+        parent.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(10)
+        })
+        return row
+    }
+
 
     private fun roundedSurface(color: Int, radius: Int): GradientDrawable =
         GradientDrawable().apply {
@@ -2875,7 +2986,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener, RelayHub.Listener 
             setPadding(0, dp(3), 0, dp(3))
         }
         row.addView(bubble, LinearLayout.LayoutParams(-2, -2))
+        row.alpha = 0f
+        row.translationY = dp(10).toFloat()
         agentTranscript.addView(row, LinearLayout.LayoutParams(-1, -2))
+        row.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(200)
+            .setInterpolator(android.view.animation.DecelerateInterpolator())
+            .start()
         agentScroll.post { agentScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
